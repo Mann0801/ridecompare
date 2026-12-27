@@ -19,9 +19,6 @@ val RIDE_APPS = listOf(
         "uber://?action=setPickup&pickup=my_location" +
             "&dropoff[latitude]=${d.lat}&dropoff[longitude]=${d.lon}&dropoff[nickname]=${Uri.encode(d.name)}"
     },
-    RideApp("Ola", "com.olacabs.customer", 0xFFD6E36B.toInt()) { d, p ->
-        p?.let { "olacabs://app/launch?lat=${it[0]}&lng=${it[1]}&drop_lat=${d.lat}&drop_lng=${d.lon}" }
-    },
     RideApp("Rapido", "com.rapido.passenger", 0xFFF5C542.toInt()),
     RideApp("Namma Yatri", "in.juspay.nammayatri", 0xFF7FB3F5.toInt()),
 )

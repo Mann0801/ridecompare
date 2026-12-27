@@ -24,7 +24,6 @@ class RateCard(
 )
 
 private const val UBER = "com.ubercab"
-private const val OLA = "com.olacabs.customer"
 private const val RAPIDO = "com.rapido.passenger"
 private const val NY = "in.juspay.nammayatri"
 
@@ -44,11 +43,6 @@ val RATE_CARDS = listOf(
     RateCard(UBER, "Uber Moto", 20.0, 0.0, 6.5, 0.5, 30.0, spread = 1.25),
     RateCard(UBER, "Uber Go", 50.0, 0.0, 13.0, 1.5, 90.0, spread = 1.35),
     RateCard(UBER, "Uber Premier", 60.0, 0.0, 16.0, 2.0, 110.0, spread = 1.35),
-
-    meterAuto(OLA, "Ola Auto", fee = 15.0, spread = 1.25),
-    RateCard(OLA, "Ola Bike", 20.0, 0.0, 6.0, 0.5, 30.0, spread = 1.25),
-    RateCard(OLA, "Ola Mini", 50.0, 0.0, 13.5, 1.5, 90.0, spread = 1.35),
-    RateCard(OLA, "Ola Prime Sedan", 60.0, 0.0, 16.0, 2.0, 110.0, spread = 1.35),
 )
 
 object Estimate {

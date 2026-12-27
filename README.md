@@ -1,10 +1,10 @@
 # RideCompare
 
-An Android app that finds the cheapest ride across **Uber, Ola, Rapido and Namma Yatri** in Bengaluru.
+An Android app that finds the cheapest ride across **Uber, Rapido and Namma Yatri** in Bengaluru.
 
 It works in two steps:
 
-1. **Instant estimates.** Pick a destination and you immediately get every ride type (auto, bike, mini, sedan) from all four apps, cheapest first. No apps are opened and no account is needed.
+1. **Instant estimates.** Pick a destination and you immediately get every ride type (auto, bike, mini, sedan) from all three apps, cheapest first. No apps are opened and no account is needed.
 2. **Exact prices, when you want them.** None of these apps share live fares with other apps, so for real prices (with surge and your offers) RideCompare does what you would do by hand: it opens each app, enters your destination and reads the fare screen.
 
 Tap any result to jump into that app, on the fare screen where the app supports it.
@@ -16,7 +16,7 @@ Tap any result to jump into that app, on the fare screen where the app supports 
 - **Home and Work:** save them once, then see the fares with one tap. Long-press one to change it.
 - **Estimates:** the road distance and time come from OpenStreetMap routing (OSRM, free, no key), with a traffic factor for Bengaluru (more at rush hour). Each ride type has a rate card: base fare, per km, per minute, minimum and fees. Autos use the Karnataka meter (₹36 for the first 2 km, then ₹18/km). Prices are shown as a range because surge and offers can't be known in advance. The rate cards are in [`Estimate.kt`](app/src/main/java/app/ridecompare/Estimate.kt), so they're easy to update.
 - **The robot** (for exact prices) is an Android accessibility service. When you tap Get exact prices it:
-  1. opens each app, straight on the fare screen where the app supports links (Uber, Ola), otherwise taps "Where to?", types the destination and picks the matching suggestion
+  1. opens each app, straight on the fare screen where the app supports links (Uber), otherwise taps "Where to?", types the destination and picks the matching suggestion
   2. waits for the fare list and reads ride names, prices (including ranges) and pickup times
   3. moves on to the next app, then brings you back to the results
 - **Safety:** it only acts while a comparison is running, and it refuses to tap anything that books, requests, pays or cancels. Booking is always you.
@@ -44,7 +44,7 @@ Needs a JDK 17+ and the Android SDK (platform 36).
 
 ## Disclaimer
 
-Not affiliated with, endorsed by or connected to Uber, Ola, Rapido or Namma Yatri. Their names are used only to say which apps this works with. RideCompare is for personal use: it reads what those apps show on your own phone, with your own accounts. Automating them may go against their terms of service, so use it at your own risk.
+Not affiliated with, endorsed by or connected to Uber, Rapido or Namma Yatri. Their names are used only to say which apps this works with. RideCompare is for personal use: it reads what those apps show on your own phone, with your own accounts. Automating them may go against their terms of service, so use it at your own risk.
 
 ## License
 
