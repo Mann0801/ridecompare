@@ -70,14 +70,27 @@ object Estimate {
         else -> 1.6
     }
 
-    fun fares(route: Route, pkgs: Set<String>, now: Calendar = Calendar.getInstance()): List<Fare> {
+    /** What a rate card says for a route, before any range: rush hour counts a little. */
+    fun raw(c: RateCard, route: Route, now: Calendar): Double =
+        (max(c.minimum, c.base + c.perKm * max(0.0, route.km - c.baseKm) + c.perMin * route.min) + c.fee) * (if (peak(now)) 1.07 else 1.0)
+
+    /**
+     * Estimates for each ride type. Ride types you've checked often enough with "Get exact prices"
+     * use what they really charged you (see History), with a tighter range.
+     */
+    fun fares(route: Route, pkgs: Set<String>, now: Calendar = Calendar.getInstance(),
+              learned: Map<String, History.Learned> = emptyMap()): List<Fare> {
         val rush = if (peak(now)) 1.15 else 1.0
         return RATE_CARDS.filter { it.pkg in pkgs }.map { c ->
-            val raw = max(c.minimum, c.base + c.perKm * max(0.0, route.km - c.baseKm) + c.perMin * route.min) + c.fee
             val app = RIDE_APPS.first { it.pkg == c.pkg }.name
-            val low = (floor(raw * 0.95 / 5) * 5).toInt()
-            val high = (ceil(raw * c.spread * rush / 5) * 5).toInt()
-            Fare(app, c.pkg, c.type, low, high, "")
+            val l = learned["${c.pkg}|${c.type}"]
+            if (l != null) {
+                val mid = raw(c, route, now) * l.factor
+                Fare(app, c.pkg, c.type, (floor(mid * 0.93 / 5) * 5).toInt(), (ceil(mid * 1.12 / 5) * 5).toInt(), "", learnedFrom = l.trips)
+            } else {
+                val base = max(c.minimum, c.base + c.perKm * max(0.0, route.km - c.baseKm) + c.perMin * route.min) + c.fee
+                Fare(app, c.pkg, c.type, (floor(base * 0.95 / 5) * 5).toInt(), (ceil(base * c.spread * rush / 5) * 5).toInt(), "")
+            }
         }.sortedBy { it.low }
     }
 }

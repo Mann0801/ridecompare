@@ -5,8 +5,12 @@ import android.net.Uri
 /** `km` (distance from you) and `kind` (an icon) are only filled in for search results; they're not saved. */
 data class Place(val name: String, val detail: String, val lat: Double, val lon: Double, val km: Double? = null, val kind: String = "")
 
-/** `exact` = read from the app's own fare screen; otherwise an estimate from the rate cards. */
-data class Fare(val app: String, val pkg: String, val type: String, val low: Int, val high: Int, val eta: String, val exact: Boolean = false)
+/**
+ * `exact` = read from the app's own fare screen; otherwise an estimate from the rate cards.
+ * `learnedFrom` = how many of your own checks the estimate learned from (0 = rate card only).
+ */
+data class Fare(val app: String, val pkg: String, val type: String, val low: Int, val high: Int, val eta: String,
+                val exact: Boolean = false, val learnedFrom: Int = 0)
 
 class AppResult(val app: String, val pkg: String) {
     @Volatile var status = "waiting"
