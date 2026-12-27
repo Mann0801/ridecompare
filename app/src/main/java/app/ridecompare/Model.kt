@@ -2,7 +2,8 @@ package app.ridecompare
 
 import android.net.Uri
 
-data class Place(val name: String, val detail: String, val lat: Double, val lon: Double)
+/** `km` (distance from you) and `kind` (an icon) are only filled in for search results; they're not saved. */
+data class Place(val name: String, val detail: String, val lat: Double, val lon: Double, val km: Double? = null, val kind: String = "")
 
 /** `exact` = read from the app's own fare screen; otherwise an estimate from the rate cards. */
 data class Fare(val app: String, val pkg: String, val type: String, val low: Int, val high: Int, val eta: String, val exact: Boolean = false)

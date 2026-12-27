@@ -183,14 +183,15 @@ class MainActivity : Activity() {
         Store.dest = null; Store.route = null; Store.estimates = emptyList(); Store.estimateError = ""
         synchronized(Store.results) { if (!Store.running) Store.results.clear() }
         val seq = ++searchSeq
-        if (q.trim().length < 3) { showRecent(); render(); return }
+        if (q.trim().length < 2) { showRecent(); render(); return }
+        showSuggestions(emptyList(), q = q.trim(), loading = true)
         main.postDelayed({
             if (seq != searchSeq) return@postDelayed
             Thread {
-                val list = try { Places.search(q.trim(), Store.origin()) } catch (_: Exception) { null }
-                main.post { if (seq == searchSeq && !editingFrom) showSuggestions(list) }
+                val list = try { Places.search(q.trim(), Store.pickup) } catch (_: Exception) { null }
+                main.post { if (seq == searchSeq && !editingFrom) showSuggestions(list, q = q.trim()) }
             }.start()
-        }, 350)
+        }, 250)
         render()
     }
 
@@ -199,14 +200,15 @@ class MainActivity : Activity() {
     private fun onTypedFrom(q: String) {
         if (quiet) return
         val seq = ++searchSeq
-        if (q.trim().length < 3) { showPickupOptions(); return }
+        if (q.trim().length < 2) { showPickupOptions(); return }
+        showSuggestions(emptyList(), withCurrent = true, q = q.trim(), loading = true)
         main.postDelayed({
             if (seq != searchSeq) return@postDelayed
             Thread {
                 val list = try { Places.search(q.trim(), Store.pickup) } catch (_: Exception) { null }
-                main.post { if (seq == searchSeq && editingFrom) showSuggestions(list, withCurrent = true) }
+                main.post { if (seq == searchSeq && editingFrom) showSuggestions(list, withCurrent = true, q = q.trim()) }
             }.start()
-        }, 350)
+        }, 250)
     }
 
     /** Pickup box focused: "Current location" first, then recent places. */
@@ -260,12 +262,31 @@ class MainActivity : Activity() {
         override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
     }
 
-    private fun showSuggestions(list: List<Place>?, withCurrent: Boolean = false) {
+    /** Home, Work and recent places whose name or area matches what's typed. */
+    private fun savedMatches(q: String): List<Place> {
+        val words = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val saved = listOfNotNull(loadPlace("home")?.copy(kind = "home"), loadPlace("work")?.copy(kind = "work")) + loadRecent()
+        return saved.filter { p -> val t = (p.name + " " + p.detail).lowercase(); words.all { t.contains(it) } }
+            .distinctBy { it.name.lowercase() }.take(3)
+    }
+
+    private fun showSuggestions(list: List<Place>?, withCurrent: Boolean = false, q: String = "", loading: Boolean = false) {
+        val wasEmpty = suggestions.childCount == 0
         suggestions.removeAllViews()
         if (withCurrent) suggestions.addView(currentRow())
-        if (list == null) { suggestions.addView(text("Can't search right now: no internet?", 13f, SUB).apply { setPadding(px(4), px(12), 0, 0) }); return }
-        list.forEach { p -> suggestions.addView(placeRow(p, "•")) }
-        for (i in 0 until suggestions.childCount) enter(suggestions.getChildAt(i), i, 18)
+        val mine = if (q.isEmpty()) emptyList() else savedMatches(q)
+        mine.forEach { suggestions.addView(placeRow(it, if (it.kind == "home" || it.kind == "work") ICON[it.kind]!! else "↺")) }
+        val found = list.orEmpty().filter { r -> mine.none { it.name.equals(r.name, true) && Places.km(doubleArrayOf(it.lat, it.lon), r.lat, r.lon) < 0.4 } }
+        found.forEach { p -> suggestions.addView(placeRow(p, ICON[p.kind] ?: "•")) }
+        val note = when {
+            loading -> "Searching…"
+            list == null -> "Can't search right now: no internet?"
+            found.isEmpty() && mine.isEmpty() -> "No places found. Try a nearby landmark or the area name."
+            else -> null
+        }
+        note?.let { suggestions.addView(text(it, 13f, SUB).apply { setPadding(px(4), px(12), 0, px(4)) }) }
+        // animate only the first time the list appears, not on every keystroke
+        if (wasEmpty || !loading && list != null) for (i in 0 until suggestions.childCount) enter(suggestions.getChildAt(i), i, 14)
     }
 
     private fun showRecent() {
@@ -276,6 +297,8 @@ class MainActivity : Activity() {
         recent.forEach { suggestions.addView(placeRow(it, "↺")) }
     }
 
+    private val ICON = mapOf("food" to "🍴", "shop" to "🛍", "study" to "🎓", "transit" to "🚇", "health" to "✚", "home" to "⌂", "work" to "▣", "area" to "◎")
+
     private fun placeRow(p: Place, icon: String) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         setPadding(px(4), px(10), px(4), px(10)); background = ripple(Color.TRANSPARENT, 14)
@@ -283,12 +306,14 @@ class MainActivity : Activity() {
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(text(p.name, 15f, TEXT, MEDIUM).apply { maxLines = 1 })
-            if (p.detail.isNotEmpty()) addView(text(p.detail, 12f, SUB).apply { maxLines = 1; setPadding(0, px(1), 0, 0) })
+            if (p.detail.isNotEmpty()) addView(text(p.detail, 12f, SUB).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, px(1), 0, 0) })
         }, LinearLayout.LayoutParams(0, -2, 1f))
+        p.km?.let { addView(text(if (it < 10) "%.1f km".format(it) else "${it.toInt()} km", 12f, SUB).apply { setPadding(px(10), 0, 0, 0) }) }
         setOnClickListener { choose(p) }
     }
 
-    private fun choose(p: Place) {
+    private fun choose(picked: Place) {
+        val p = picked.copy(km = null, kind = "")
         pendingSave?.let { key ->
             savePlace(key, p); pendingSave = null
             toast("Saved as ${key.replaceFirstChar { it.uppercase() }}")

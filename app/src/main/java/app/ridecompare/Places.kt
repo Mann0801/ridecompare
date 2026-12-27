@@ -7,26 +7,79 @@ import java.net.URLEncoder
 
 /** Place search with OpenStreetMap data (Photon): free, no key. Results near you come first. */
 object Places {
-    fun search(q: String, near: DoubleArray?): List<Place> {
-        var url = "https://photon.komoot.io/api/?limit=7&q=" + URLEncoder.encode(q, "UTF-8")
-        if (near != null) url += "&lat=${near[0]}&lon=${near[1]}&location_bias_scale=0.6"
+    private val BLR = doubleArrayOf(12.9716, 77.5946)
+    private const val SPAN = 0.4                                  // ≈ 45 km each way: the whole city, nothing in Ranchi
+
+    /** Kinds of place that are rarely what you mean when other matches exist. */
+    private val MINOR = setOf("bus_stop", "parking", "parking_entrance", "alcohol", "atm", "toilets", "proposed", "platform", "entrance", "bench", "waste_basket")
+
+    private fun get(url: String): JSONObject {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.setRequestProperty("User-Agent", "RideCompare/0.1")
+        c.setRequestProperty("User-Agent", "RideCompare/0.2")
         c.connectTimeout = 6000; c.readTimeout = 6000
-        val body = c.inputStream.bufferedReader().use { it.readText() }
-        val feats = JSONObject(body).getJSONArray("features")
-        val out = mutableListOf<Place>()
+        return JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+    }
+
+    fun km(a: DoubleArray, lat: Double, lon: Double): Double {
+        val dLat = Math.toRadians(lat - a[0]); val dLon = Math.toRadians(lon - a[1])
+        val h = Math.sin(dLat / 2).let { it * it } + Math.cos(Math.toRadians(a[0])) * Math.cos(Math.toRadians(lat)) * Math.sin(dLon / 2).let { it * it }
+        return 12742 * Math.asin(Math.sqrt(h))
+    }
+
+    private fun kindOf(key: String, value: String) = when {
+        value in setOf("cafe", "restaurant", "fast_food", "food_court", "bar", "pub", "bakery", "ice_cream") -> "food"
+        value in setOf("mall", "supermarket", "department_store") || key == "shop" -> "shop"
+        value in setOf("university", "college", "school") -> "study"
+        value in setOf("station", "subway_entrance", "bus_station", "aerodrome", "terminal", "halt") || key == "railway" || key == "aeroway" -> "transit"
+        value in setOf("hospital", "clinic", "doctors", "pharmacy") -> "health"
+        value in setOf("residential", "apartments", "house") -> "home"
+        key == "place" || key == "boundary" -> "area"
+        else -> ""
+    }
+
+    /** How well a name matches what was typed: 0 (barely) … 5 (exactly). */
+    private fun match(name: String, q: String): Double {
+        val n = name.lowercase(); val words = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return when {
+            n == q.lowercase() -> 5.0
+            n.startsWith(q.lowercase()) -> 4.0
+            words.all { w -> n.split(Regex("[^a-z0-9]+")).any { it.startsWith(w) } } -> 3.0
+            words.any { n.contains(it) } -> 1.5
+            else -> 0.0
+        }
+    }
+
+    /** Places in and around the city, best match first; nearer wins between equal matches. */
+    fun search(q: String, near: DoubleArray?): List<Place> {
+        val c = near ?: BLR
+        val base = "https://photon.komoot.io/api/?lang=en&q=" + URLEncoder.encode(q, "UTF-8") + "&lat=${c[0]}&lon=${c[1]}"
+        var feats = get("$base&limit=25&location_bias_scale=0.3&bbox=${c[1] - SPAN},${c[0] - SPAN},${c[1] + SPAN},${c[0] + SPAN}").getJSONArray("features")
+        if (feats.length() == 0) feats = get("$base&limit=8&location_bias_scale=0.6").getJSONArray("features")   // somewhere else entirely
+        val scored = mutableListOf<Pair<Place, Double>>()
         for (i in 0 until feats.length()) {
             val f = feats.getJSONObject(i)
             val p = f.getJSONObject("properties")
             val co = f.getJSONObject("geometry").getJSONArray("coordinates")
+            val lat = co.getDouble(1); val lon = co.getDouble(0)
             val street = listOfNotNull(p.optString("housenumber").ifEmpty { null }, p.optString("street").ifEmpty { null }).joinToString(" ")
             val name = p.optString("name").ifEmpty { street }.ifEmpty { continue }
-            val detail = listOf(street, p.optString("district"), p.optString("locality"), p.optString("city"))
-                .filter { it.isNotEmpty() && it != name }.distinct().joinToString(", ")
-            out += Place(name, detail, co.getDouble(1), co.getDouble(0))
+            // area first (that's what tells two Third Wave Coffees apart), then the street
+            val area = listOf(p.optString("locality"), p.optString("district"), p.optString("city"))
+                .firstOrNull { it.isNotEmpty() && !it.equals(name, true) } ?: ""
+            val detail = listOf(area, street).filter { it.isNotEmpty() && !it.equals(name, true) }.distinct().joinToString(" · ")
+            val value = p.optString("osm_value"); val key = p.optString("osm_key")
+            val d = km(c, lat, lon)
+            var score = match(name, q) - d / 12
+            if (value in MINOR || key == "highway" && value != "motorway_junction") score -= 1.8
+            if (key == "place" || value in setOf("mall", "university", "station", "hospital", "aerodrome")) score += 0.6
+            scored += Place(name, detail, lat, lon, if (near != null) d else null, kindOf(key, value)) to score
         }
-        return out.distinctBy { it.name + it.detail }
+        // the same place listed twice (a mall and its bus stop, two copies of a building): keep the better one
+        val out = mutableListOf<Place>()
+        for ((p, _) in scored.sortedByDescending { it.second }) {
+            if (out.none { it.name.equals(p.name, true) && km(doubleArrayOf(it.lat, it.lon), p.lat, p.lon) < 0.4 }) out += p
+        }
+        return out.take(8)
     }
 
     /** A name for a dropped pin, so apps that need typing (Rapido, Namma Yatri) have something to search for. */
