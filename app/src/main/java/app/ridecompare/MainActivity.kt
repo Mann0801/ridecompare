@@ -1,13 +1,20 @@
 package app.ridecompare
 
 import android.Manifest
+import android.animation.ArgbEvaluator
+import android.animation.LayoutTransition
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,84 +22,113 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : Activity() {
-    private val BG = Color.parseColor("#111214")
-    private val CARD = Color.parseColor("#1C1D21")
-    private val TEXT = Color.parseColor("#E8E8E8")
-    private val SUB = Color.parseColor("#8E9096")
+    private val BG = Color.parseColor("#0F1012")
+    private val CARD = Color.parseColor("#1A1B1F")
+    private val CARD2 = Color.parseColor("#232429")
+    private val LINE = Color.parseColor("#2C2D33")
+    private val TEXT = Color.parseColor("#ECECEE")
+    private val SUB = Color.parseColor("#8B8D94")
     private val GREEN = Color.parseColor("#8FD18F")
     private val main = Handler(Looper.getMainLooper())
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
+    private val ease = DecelerateInterpolator(2f)
+    private val MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val BOLD = Typeface.create("sans-serif", Typeface.BOLD)
 
+    private lateinit var scroll: ScrollView
     private lateinit var root: LinearLayout
     private lateinit var robotCard: LinearLayout
     private lateinit var input: EditText
     private lateinit var suggestions: LinearLayout
     private lateinit var shortcuts: LinearLayout
-    private var pendingSave: String? = null   // "home" or "work" while you're picking one
     private lateinit var chips: LinearLayout
-    private lateinit var compare: TextView
     private lateinit var status: TextView
     private lateinit var results: LinearLayout
+    private lateinit var compare: TextView
+
+    private var pendingSave: String? = null   // "home" or "work" while you're picking one
     private val enabled = mutableSetOf<String>()
     private var searchSeq = 0
     private var estimateSeq = 0
     private var wantExact = false
-    private lateinit var scroll: ScrollView
-    private lateinit var chipScroll: HorizontalScrollView
+    private var category = "All"
+    private var shownKey = ""                 // what the results list currently shows, so it only animates on real changes
     private val prefs by lazy { getSharedPreferences("rc", MODE_PRIVATE) }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         window.statusBarColor = BG; window.navigationBarColor = BG
-        enabled += prefs.getStringSet("apps", RIDE_APPS.map { it.pkg }.toSet())!!
+        enabled += prefs.getStringSet("apps", RIDE_APPS.map { it.pkg }.toSet())!!.filter { p -> RIDE_APPS.any { it.pkg == p } }
+        if (enabled.isEmpty()) enabled += RIDE_APPS.map { it.pkg }
 
-        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(18), px(22), px(18), px(18)) }
+        root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(px(20), px(28), px(20), px(28))
+            layoutTransition = LayoutTransition().apply { enableTransitionType(LayoutTransition.CHANGING); setDuration(220) }
+        }
         scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; addView(root) }
         setContentView(scroll)
 
-        root.addView(text("RideCompare", 26f, TEXT, bold = true))
-        root.addView(text("Cheapest ride across Uber, Rapido and Namma Yatri", 13f, SUB).apply { setPadding(0, px(2), 0, px(16)) })
+        root.addView(text("Rides", 30f, TEXT, BOLD).apply { letterSpacing = -0.02f })
+        root.addView(text("Uber · Rapido · Namma Yatri", 13f, SUB).apply { setPadding(0, px(2), 0, px(18)) })
 
-        robotCard = card().apply {
-            addView(text("Turn on the robot", 16f, TEXT, bold = true))
-            addView(text("Exact prices need the robot: it opens each app, types your destination and reads the real fares. It only runs when you ask and never books anything.", 13f, SUB).apply { setPadding(0, px(4), 0, px(12)) })
-            addView(button("Open settings", filled = true) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-        }
-        root.addView(robotCard)
-
-        input = EditText(this).apply {
-            hint = "Where to?"; setHintTextColor(SUB); setTextColor(TEXT); textSize = 17f; isSingleLine = true
-            background = round(CARD, 18); setPadding(px(16), px(14), px(16), px(14))
-            addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(e: Editable?) { onTyped(e?.toString() ?: "") }
-                override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-                override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+        // pickup → destination, like a ride app
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; background = round(CARD, 22); setPadding(px(16), px(14), px(14), px(14))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, px(7), px(14), px(7))
+                addView(View(context).apply { background = oval(GREEN) }, LinearLayout.LayoutParams(px(8), px(8)))
+                addView(View(context).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(px(2), px(32)).apply { topMargin = px(4); bottomMargin = px(4) })
+                addView(View(context).apply { background = round(TEXT, 2) }, LinearLayout.LayoutParams(px(8), px(8)))
             })
-        }
-        root.addView(input, lp(top = 4))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(text("Current location", 14f, SUB).apply { setPadding(0, px(2), 0, px(12)) })
+                addView(View(context).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(-1, 1))
+                input = EditText(context).apply {
+                    hint = "Where to?"; setHintTextColor(SUB); setTextColor(TEXT); textSize = 17f; isSingleLine = true
+                    typeface = MEDIUM; background = null; setPadding(0, px(12), 0, px(2))
+                    addTextChangedListener(object : TextWatcher {
+                        override fun afterTextChanged(e: Editable?) { onTyped(e?.toString() ?: "") }
+                        override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                        override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                    })
+                }
+                addView(input)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        })
+
         shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        root.addView(shortcuts, lp(top = 10))
+        root.addView(shortcuts, lp(top = 12))
         suggestions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(suggestions)
+        root.addView(suggestions, lp(top = 4))
 
-        chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
-        root.addView(chipScroll, lp(top = 12))
+        robotCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = round(CARD, 22); setPadding(px(18), px(18), px(18), px(18))
+            addView(text("Turn on the robot for exact prices", 16f, TEXT, BOLD))
+            addView(text("It opens each app, types your destination and reads the real fare. It only runs when you ask and never books anything.", 13f, SUB).apply { setPadding(0, px(6), 0, px(14)); setLineSpacing(0f, 1.15f) })
+            addView(pill("Open settings", GREEN, BG) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        }
+        root.addView(robotCard, lp(top = 14))
 
-        compare = button("Get exact prices", filled = false) { wantExact = true; startCompare() }
-        root.addView(compare, lp(top = 14))
-        status = text("", 13f, SUB).apply { setPadding(px(4), px(10), px(4), 0) }
+        status = text("", 13f, SUB).apply { setPadding(px(2), px(18), px(2), 0) }
         root.addView(status)
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(results, lp(top = 6))
+        root.addView(results, lp(top = 4))
+
+        chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        compare = pill("Get exact prices", CARD2, TEXT) { wantExact = true; startCompare() }
 
         Store.onChange = { render() }
         askLocation()
@@ -101,8 +137,9 @@ class MainActivity : Activity() {
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); handleIntent(i) }
+    override fun onResume() { super.onResume(); refreshLocation(); render() }
 
-    /** A place shared from Google Maps (or a geo: link): find it and compare straight away. */
+    /** A place shared from Google Maps (or a geo: link): find it and show the fares straight away. */
     private fun handleIntent(i: Intent?) {
         if (i == null || i.getBooleanExtra("rc_done", false)) return
         val shared = when (i.action) {
@@ -120,8 +157,6 @@ class MainActivity : Activity() {
             }
         }.start()
     }
-
-    override fun onResume() { super.onResume(); refreshLocation(); render() }
 
     // ------------------------------------------------------------------ destination
 
@@ -143,22 +178,27 @@ class MainActivity : Activity() {
 
     private fun showSuggestions(list: List<Place>?) {
         suggestions.removeAllViews()
-        if (list == null) { suggestions.addView(text("Can't search right now: no internet?", 13f, SUB).apply { setPadding(px(6), px(10), 0, 0) }); return }
-        list.forEach { p -> suggestions.addView(placeRow(p)) }
+        if (list == null) { suggestions.addView(text("Can't search right now: no internet?", 13f, SUB).apply { setPadding(px(4), px(12), 0, 0) }); return }
+        list.forEachIndexed { i, p -> suggestions.addView(placeRow(p, "•")); enter(suggestions.getChildAt(i), i, 18) }
     }
 
     private fun showRecent() {
         suggestions.removeAllViews()
         val recent = loadRecent()
         if (recent.isEmpty()) return
-        suggestions.addView(text("RECENT", 11f, SUB, bold = true).apply { setPadding(px(6), px(14), 0, px(2)); letterSpacing = 0.08f })
-        recent.forEach { suggestions.addView(placeRow(it)) }
+        suggestions.addView(label("RECENT").apply { setPadding(px(4), px(14), 0, px(4)) })
+        recent.forEach { suggestions.addView(placeRow(it, "↺")) }
     }
 
-    private fun placeRow(p: Place) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(px(6), px(10), px(6), px(10))
-        addView(text(p.name, 15f, TEXT))
-        if (p.detail.isNotEmpty()) addView(text(p.detail, 12f, SUB).apply { maxLines = 1 })
+    private fun placeRow(p: Place, icon: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        setPadding(px(4), px(10), px(4), px(10)); background = ripple(Color.TRANSPARENT, 14)
+        addView(text(icon, 15f, SUB).apply { gravity = Gravity.CENTER; background = oval(CARD) }, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(14) })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text(p.name, 15f, TEXT, MEDIUM).apply { maxLines = 1 })
+            if (p.detail.isNotEmpty()) addView(text(p.detail, 12f, SUB).apply { maxLines = 1; setPadding(0, px(1), 0, 0) })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
         setOnClickListener { choose(p) }
     }
 
@@ -169,7 +209,7 @@ class MainActivity : Activity() {
         }
         Store.dest = p
         searchSeq++
-        input.setText(p.name); input.setSelection(p.name.length)
+        input.setText(p.name); input.setSelection(p.name.length); input.clearFocus()
         suggestions.removeAllViews()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
         saveRecent(p)
@@ -177,8 +217,7 @@ class MainActivity : Activity() {
         estimate()
     }
 
-    /** Back to the top after the list changes, so the route line and cheapest fare are in view. */
-    private fun toTop() = scroll.post { input.clearFocus(); scroll.scrollTo(0, 0); chipScroll.scrollTo(0, 0) }
+    private fun toTop() = scroll.post { scroll.smoothScrollTo(0, 0) }
 
     // ------------------------------------------------------------------ instant estimates
 
@@ -212,14 +251,15 @@ class MainActivity : Activity() {
 
     private fun renderShortcuts() {
         shortcuts.removeAllViews()
-        listOf("home" to "🏠 Home", "work" to "💼 Work").forEach { (key, label) ->
+        listOf("home" to "Home", "work" to "Work").forEach { (key, name) ->
             val saved = loadPlace(key)
             val picking = pendingSave == key
             shortcuts.addView(TextView(this).apply {
-                text = when { picking -> "Pick ${label.substringAfter(' ').lowercase()} below…"; saved != null -> label; else -> "＋ ${label.substringAfter(' ')}" }
-                textSize = 14f; setTextColor(if (saved != null || picking) TEXT else SUB)
-                background = round(CARD, 40).apply { if (picking) setStroke(px(1), GREEN) }
-                setPadding(px(14), px(9), px(14), px(9))
+                text = when { picking -> "Pick ${name.lowercase()} below…"; saved != null -> name; else -> "+ $name" }
+                textSize = 14f; typeface = MEDIUM; setTextColor(if (saved != null || picking) TEXT else SUB)
+                background = ripple(CARD, 40).also { if (picking) ((it.getDrawable(0)) as GradientDrawable).setStroke(px(1), GREEN) }
+                setPadding(px(16), px(9), px(16), px(9))
+                press(this)
                 setOnClickListener {
                     if (saved != null) choose(saved)
                     else {
@@ -230,7 +270,7 @@ class MainActivity : Activity() {
                 }
                 setOnLongClickListener {
                     if (saved == null) return@setOnLongClickListener false
-                    prefs.edit().remove("place_$key").apply(); toast("${label.substringAfter(' ')} removed: tap it to set it again"); render(); true
+                    prefs.edit().remove("place_$key").apply(); toast("$name removed: tap it to set it again"); render(); true
                 }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
         }
@@ -270,123 +310,256 @@ class MainActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------------------------ compare
+    // ------------------------------------------------------------------ exact prices (robot)
 
     private fun installed(pkg: String) = packageManager.getLaunchIntentForPackage(pkg) != null
 
     private fun startCompare() {
         val svc = RideService.instance
-        if (svc == null) { toast("Turn on the robot first (card at the top)"); render(); return }
-        if (Store.dest == null) { toast("Pick a destination from the list"); return }
+        if (svc == null) { render(); scroll.post { scroll.smoothScrollTo(0, robotCard.top - px(20)) }; return }
+        if (Store.dest == null) { toast("Pick a destination first"); return }
         val apps = RIDE_APPS.filter { it.pkg in enabled && installed(it.pkg) }
-        if (apps.isEmpty()) { toast("None of the ride apps are installed"); return }
+        if (apps.isEmpty()) { toast("None of the selected apps are installed"); return }
         refreshLocation()
         svc.start(apps)
     }
 
+    // ------------------------------------------------------------------ results
+
+    private fun kind(type: String) = when {
+        Regex("bike|moto|scooty", RegexOption.IGNORE_CASE).containsMatchIn(type) -> "Bike"
+        type.contains("auto", true) -> "Auto"
+        else -> "Cab"
+    }
+
     private fun render() {
-        robotCard.visibility = if (wantExact && RideService.instance == null) View.VISIBLE else View.GONE
+        val showRobot = wantExact && RideService.instance == null
+        if (showRobot != (robotCard.visibility == View.VISIBLE)) robotCard.visibility = if (showRobot) View.VISIBLE else View.GONE
         renderShortcuts()
-
-        chips.removeAllViews()
-        RIDE_APPS.forEach { a ->
-            val ok = installed(a.pkg); val on = a.pkg in enabled
-            chips.addView(TextView(this).apply {
-                text = if (ok) a.name else "${a.name} · not installed"; textSize = 13f
-                alpha = if (ok || !on) 1f else 0.75f
-                setTextColor(if (on) BG else SUB)
-                background = round(if (on) a.color else CARD, 40)
-                setPadding(px(14), px(8), px(14), px(8))
-                setOnClickListener {
-                    if (!enabled.remove(a.pkg)) enabled += a.pkg
-                    prefs.edit().putStringSet("apps", enabled.toSet()).apply()
-                    Store.route?.let { Store.estimates = Estimate.fares(it, enabled) }
-                    render()
-                }
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
-        }
-
-        compare.text = if (Store.running) "Checking · ${Store.progress}" else "Get exact prices"
-        compare.visibility = if (Store.dest == null) View.GONE else View.VISIBLE
-        compare.alpha = if (Store.running) 0.5f else 1f
 
         val res = synchronized(Store.results) { Store.results.toList() }
         val exact = res.flatMap { it.fares }.sortedBy { it.low }
+        val exactMode = exact.isNotEmpty() || Store.running || res.isNotEmpty()
+        val fares = if (exactMode) exact else Store.estimates
+        val r = Store.route
+
+        status.text = when {
+            Store.dest == null -> ""
+            exactMode && Store.running -> "Checking ${Store.progress}… keep the phone unlocked"
+            exactMode && exact.isEmpty() -> "Couldn't read exact prices"
+            exactMode -> "Exact prices"
+            Store.estimating -> ""
+            Store.estimateError.isNotEmpty() -> Store.estimateError
+            else -> ""
+        }
+        status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
+
+        val key = listOf(Store.dest?.name, r?.km, exactMode, Store.estimating, fares.size, fares.firstOrNull()?.low, category, enabled.sorted(), res.map { it.status }).joinToString("|")
+        if (key == shownKey) return
+        val animate = shownKey.substringBefore('|') != key.substringBefore('|') || !exactMode
+        shownKey = key
         results.removeAllViews()
-        if (exact.isNotEmpty() || Store.running || res.isNotEmpty()) {
-            if (exact.isNotEmpty()) {
-                val best = exact.first()
-                status.text = "Exact prices · cheapest ${best.app} ${best.type} at ₹${best.low}"
-                exact.forEach { results.addView(fareRow(it, it === best, estimate = false)) }
-            } else status.text = if (Store.running) "Opening the apps… keep the phone unlocked" else "No exact prices found"
-            if (!Store.running && Store.estimates.isNotEmpty())
-                results.addView(button("Show estimates again", filled = false) {
-                    synchronized(Store.results) { Store.results.clear() }; render()
-                }.apply { textSize = 13f }, lp(top = 12))
-        } else {
-            val r = Store.route
-            val est = Store.estimates
-            status.text = when {
-                Store.dest == null -> ""
-                Store.estimating -> "Working out the route…"
-                Store.estimateError.isNotEmpty() -> Store.estimateError
-                r != null && est.isEmpty() -> "Turn on at least one app above"
-                r != null -> "Estimated · %.1f km · about %d min%s".format(r.km, r.min, if (Estimate.peak(java.util.Calendar.getInstance())) " (rush hour)" else "")
-                else -> ""
+
+        if (Store.dest == null) return
+        if (Store.estimating && !exactMode) { repeat(4) { results.addView(skeleton(it == 0)) }; return }
+        if (fares.isEmpty() && !exactMode) {
+            if (r != null) results.addView(text("Turn on at least one app", 14f, SUB).apply { setPadding(px(4), px(16), 0, 0) })
+            return
+        }
+
+        val views = mutableListOf<View>()
+        if (fares.isNotEmpty()) {
+            val best = fares.first()
+            views += hero(best, r, exactMode)
+            if (!exactMode) {
+                chips.removeAllViews()
+                listOf("All", "Bike", "Auto", "Cab").filter { c -> c == "All" || fares.any { kind(it.type) == c } }.forEach { c ->
+                    chips.addView(tab(c, c == category) { category = c; render() })
+                }
+                (chips.parent as? ViewGroup)?.removeView(chips)
+                views += HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips); overScrollMode = View.OVER_SCROLL_NEVER }
+                views += LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    addView(label("APPS").apply { setPadding(px(4), 0, px(4), 0) })
+                    RIDE_APPS.forEach { a -> addView(appToggle(a)) }
+                }
             }
-            if (est.isNotEmpty()) {
-                val best = est.first()
-                est.forEach { results.addView(fareRow(it, it === best, estimate = true)) }
-                results.addView(text("Estimates from rate cards. Surge, tolls and offers aren't included, so tap Get exact prices before booking.", 12f, SUB).apply { setPadding(px(4), px(12), px(4), 0) })
+            val shown = if (category == "All" || exactMode) fares else fares.filter { kind(it.type) == category }
+            val cheapestOf = shown.groupBy { kind(it.type) }.mapValues { it.value.first() }
+            shown.forEach { f -> views += fareRow(f, f === best, f !== best && cheapestOf[kind(f.type)] === f, !exactMode) }
+        }
+        res.filter { it.status !in listOf("ok", "waiting", "checking…") }.forEach {
+            views += text("${it.app}: ${it.status}", 12f, SUB).apply { setPadding(px(4), px(10), 0, 0) }
+        }
+        if (!Store.running) {
+            (compare.parent as? ViewGroup)?.removeView(compare)
+            if (exactMode) {
+                views += pill("Back to estimates", CARD2, TEXT) { synchronized(Store.results) { Store.results.clear() }; render() }
+            } else {
+                views += compare
+                views += text("Estimates from each app's rate card. Surge, tolls and offers aren't included.", 12f, SUB).apply {
+                    gravity = Gravity.CENTER; setPadding(px(12), px(10), px(12), 0); setLineSpacing(0f, 1.15f)
+                }
             }
         }
-        res.filter { it.status != "ok" && it.status != "waiting" && it.status != "checking…" }.forEach {
-            results.addView(text("${it.app}: ${it.status}", 12f, SUB).apply { setPadding(px(4), px(8), 0, 0) })
+        views.forEachIndexed { i, v ->
+            results.addView(v, (v.layoutParams as? LinearLayout.LayoutParams) ?: lp(top = if (i == 0) 6 else 10))
+            if (animate) enter(v, i, 26)
         }
     }
 
-    private fun fareRow(f: Fare, best: Boolean, estimate: Boolean) = LinearLayout(this).apply {
+    /** The cheapest option, big. */
+    private fun hero(f: Fare, r: Route?, exact: Boolean) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(px(20), px(18), px(20), px(18))
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#1F2A20"), CARD)).apply { cornerRadius = 24 * dp; setStroke(1, Color.parseColor("#2F4530")) }
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(label("CHEAPEST").apply { setTextColor(GREEN) }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (r != null) addView(text("%.1f km · %d min".format(r.km, r.min), 12f, SUB, MEDIUM))
+        })
+        val price = text("", 40f, TEXT, BOLD).apply { letterSpacing = -0.02f; fontFeatureSettings = "tnum"; setPadding(0, px(6), 0, 0) }
+        addView(price)
+        countUp(price, f, exact)
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, px(6), 0, 0)
+            addView(badge(f.pkg, 22), LinearLayout.LayoutParams(px(22), px(22)).apply { marginEnd = px(10) })
+            addView(text(if (f.type.startsWith(f.app)) f.type else "${f.app} · ${f.type}", 15f, TEXT, MEDIUM), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text("Open  ›", 14f, GREEN, MEDIUM))
+        })
+        setOnClickListener { openApp(f.pkg) }
+        press(this)
+    }
+
+    private fun countUp(v: TextView, f: Fare, exact: Boolean) {
+        val prefix = if (exact) "" else "≈ "
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 650; interpolator = ease
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                val lo = (f.low * t).toInt(); val hi = (f.high * t).toInt()
+                v.text = if (f.high > f.low) "$prefix₹$lo–$hi" else "$prefix₹$lo"
+            }
+            start()
+        }
+    }
+
+    private fun fareRow(f: Fare, best: Boolean, bestOfKind: Boolean, estimate: Boolean) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        background = round(CARD, 16).apply { if (best) setStroke(px(2), GREEN) }
-        setPadding(px(14), px(12), px(14), px(12))
-        val color = RIDE_APPS.firstOrNull { it.pkg == f.pkg }?.color ?: SUB
-        addView(View(context).apply { background = round(color, 10) }, LinearLayout.LayoutParams(px(10), px(10)).apply { marginEnd = px(12) })
+        background = ripple(CARD, 18); setPadding(px(14), px(14), px(16), px(14))
+        addView(badge(f.pkg, 38), LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(14) })
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            addView(text(f.type, 15f, TEXT, bold = true))
-            addView(text(listOf(f.app, f.eta).filter { it.isNotEmpty() }.joinToString(" · "), 12f, SUB))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(text(f.type, 15f, TEXT, MEDIUM))
+                if (best || bestOfKind) addView(text(if (best) "Cheapest" else "Best ${kind(f.type).lowercase()}", 10f, GREEN, MEDIUM).apply {
+                    background = round(Color.parseColor("#1E2B1F"), 20); setPadding(px(7), px(2), px(7), px(2))
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(8) })
+            })
+            val k = kind(f.type).takeIf { !f.type.contains(it, true) && !(it == "Bike" && f.type.contains("Moto|Scooty".toRegex())) } ?: ""
+            addView(text(listOf(f.app, k, f.eta).filter { it.isNotEmpty() }.joinToString(" · "), 12f, SUB).apply { setPadding(0, px(2), 0, 0) })
         }, LinearLayout.LayoutParams(0, -2, 1f))
         val price = if (f.high > f.low) "₹${f.low}–${f.high}" else "₹${f.low}"
-        addView(text(if (estimate) "≈ $price" else price, 18f, if (best) GREEN else TEXT, bold = true))
+        addView(text(if (estimate) "≈ $price" else price, 16f, if (best) GREEN else TEXT, BOLD).apply { fontFeatureSettings = "tnum" })
         setOnClickListener { openApp(f.pkg) }
-    }.also { it.layoutParams = lp(top = 8) }
+        press(this)
+    }
+
+    /** Placeholder card that pulses while the route loads. */
+    private fun skeleton(big: Boolean) = View(this).apply {
+        background = round(CARD, if (big) 24 else 18)
+        layoutParams = lp(top = if (big) 6 else 10).apply { height = px(if (big) 128 else 66) }
+        ObjectAnimator.ofFloat(this, View.ALPHA, 1f, 0.45f).apply {
+            duration = 700; repeatMode = ValueAnimator.REVERSE; repeatCount = ValueAnimator.INFINITE; start()
+        }
+    }
+
+    private fun tab(name: String, on: Boolean, click: () -> Unit) = TextView(this).apply {
+        text = name; textSize = 13f; typeface = MEDIUM
+        setTextColor(if (on) BG else SUB)
+        background = ripple(if (on) TEXT else CARD, 40)
+        setPadding(px(15), px(8), px(15), px(8))
+        setOnClickListener { click() }
+        press(this)
+        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(6) }
+    }
+
+    /** App filter: a small coloured dot that fades in or out. */
+    private fun appToggle(a: RideApp) = TextView(this).apply {
+        val on = a.pkg in enabled
+        text = a.name; textSize = 13f; typeface = MEDIUM; gravity = Gravity.CENTER_VERTICAL
+        setTextColor(if (on) TEXT else SUB)
+        val bg = GradientDrawable().apply { cornerRadius = 40 * dp; setColor(Color.TRANSPARENT); setStroke(px(1), if (on) a.color else LINE) }
+        background = bg
+        val dot = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (on) a.color else LINE); setSize(px(7), px(7)) }
+        setCompoundDrawablesRelativeWithIntrinsicBounds(dot, null, null, null); compoundDrawablePadding = px(7)
+        alpha = if (installed(a.pkg)) 1f else 0.7f
+        setPadding(px(12), px(7), px(14), px(7))
+        press(this)
+        setOnClickListener {
+            if (!enabled.remove(a.pkg)) enabled += a.pkg
+            if (enabled.isEmpty()) { enabled += a.pkg; toast("Keep at least one app"); return@setOnClickListener }
+            prefs.edit().putStringSet("apps", enabled.toSet()).apply()
+            val nowOn = a.pkg in enabled
+            ValueAnimator.ofObject(ArgbEvaluator(), if (nowOn) LINE else a.color, if (nowOn) a.color else LINE).apply {
+                duration = 180; addUpdateListener { v -> val c = v.animatedValue as Int; dot.setColor(c); bg.setStroke(px(1), c) }; start()
+            }
+            setTextColor(if (nowOn) TEXT else SUB)
+            Store.route?.let { Store.estimates = Estimate.fares(it, enabled) }
+            main.postDelayed({ render() }, 160)
+        }
+        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(6) }
+    }
+
+    /** App mark: a rounded square in the app's colour with its initials. */
+    private fun badge(pkg: String, size: Int) = TextView(this).apply {
+        val a = RIDE_APPS.firstOrNull { it.pkg == pkg }
+        text = when (a?.name) { "Namma Yatri" -> "NY"; null -> "?"; else -> a.name.take(1) }
+        textSize = size * 0.36f; typeface = BOLD; gravity = Gravity.CENTER; setTextColor(BG)
+        background = round(a?.color ?: SUB, (size * 0.3f).toInt())
+    }
 
     /** Open the ride app on the fare screen when it supports a link, else just open it; Play Store if missing. */
     private fun openApp(pkg: String) {
         val app = RIDE_APPS.firstOrNull { it.pkg == pkg }
-        if (!installed(pkg)) {
-            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg"))); return
-        }
+        if (!installed(pkg)) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))); return }
         val link = Store.dest?.let { d -> app?.link?.invoke(d, Store.pickup) }
-        val i = link?.let { Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).setPackage(pkg) }
+        val i = link?.let { Intent(Intent.ACTION_VIEW, Uri.parse(it)).setPackage(pkg) }
         try { startActivity(i ?: packageManager.getLaunchIntentForPackage(pkg)!!) }
         catch (_: Exception) { packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } }
     }
 
-    // ------------------------------------------------------------------ tiny view helpers
+    // ------------------------------------------------------------------ view helpers and motion
 
-    private fun text(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
+    /** Fade and slide in, one after another. */
+    private fun enter(v: View, i: Int, rise: Int) {
+        v.alpha = 0f; v.translationY = px(rise).toFloat()
+        v.animate().alpha(1f).translationY(0f).setStartDelay(i * 45L).setDuration(360).setInterpolator(ease).start()
     }
+
+    /** Shrinks a little under your finger and springs back. */
+    private fun press(v: View) = v.setOnTouchListener { view, e ->
+        when (e.action) {
+            MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.97f).scaleY(0.97f).setStartDelay(0).setDuration(90).start()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                view.animate().scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(260).setInterpolator(OvershootInterpolator(2.5f)).start()
+        }
+        false
+    }
+
+    private fun text(s: String, size: Float, color: Int, face: Typeface? = null) = TextView(this).apply {
+        text = s; textSize = size; setTextColor(color); if (face != null) typeface = face
+    }
+    private fun label(s: String) = text(s, 11f, SUB, MEDIUM).apply { letterSpacing = 0.1f }
     private fun round(color: Int, r: Int) = GradientDrawable().apply { setColor(color); cornerRadius = r * dp }
-    private fun card() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = round(CARD, 18); setPadding(px(16), px(16), px(16), px(16))
-        layoutParams = lp(top = 0, bottom = 14)
-    }
-    private fun button(label: String, filled: Boolean, click: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 16f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
-        setTextColor(if (filled) BG else TEXT); background = round(if (filled) GREEN else CARD, 40)
+    private fun oval(color: Int) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+    private fun ripple(color: Int, r: Int) = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22FFFFFF")), round(color, r), round(Color.WHITE, r))
+    private fun pill(label: String, bg: Int, fg: Int, click: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 15f; gravity = Gravity.CENTER; typeface = MEDIUM
+        setTextColor(fg); background = ripple(bg, 40)
         setPadding(px(16), px(14), px(16), px(14)); setOnClickListener { click() }
+        press(this)
+        layoutParams = lp(top = 16)
     }
     private fun lp(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(top); bottomMargin = px(bottom) }
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
