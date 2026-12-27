@@ -34,3 +34,11 @@ Needs a JDK 17+ and the Android SDK (platform 36).
 - Ride apps redesign their screens now and then, which can break the steps for that app until they're updated.
 - Each comparison takes about 15–30 seconds per app, and the phone has to stay unlocked while it runs.
 - For personal use only.
+
+## Disclaimer
+
+Not affiliated with, endorsed by or connected to Uber, Ola, Rapido or Namma Yatri. Their names are used only to say which apps this works with. RideCompare is for personal use: it reads what those apps show on your own phone, with your own accounts. Automating them may go against their terms of service, so use it at your own risk.
+
+## License
+
+MIT
