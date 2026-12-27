@@ -405,13 +405,8 @@ class MainActivity : Activity() {
         val svc = RideService.instance
         if (svc == null) { render(); scroll.post { scroll.smoothScrollTo(0, robotCard.top - px(20)) }; return }
         if (Store.dest == null) { toast("Pick a destination first"); return }
-        var apps = RIDE_APPS.filter { it.pkg in enabled && installed(it.pkg) }
-        if (Store.from != null) {
-            // The robot can't change the pickup inside the apps; only Uber takes one in its link.
-            apps = apps.filter { it.link != null }
-            toast("From a chosen pickup, exact prices only work for Uber")
-        }
-        if (apps.isEmpty()) { toast("None of the selected apps are installed"); return }
+        val apps = RIDE_APPS.filter { it.robot && it.pkg in enabled && installed(it.pkg) }
+        if (apps.isEmpty()) { toast("Exact prices work for Rapido and Namma Yatri: turn one on"); return }
         refreshLocation()
         svc.start(apps)
     }
@@ -432,14 +427,15 @@ class MainActivity : Activity() {
         val res = synchronized(Store.results) { Store.results.toList() }
         val exact = res.flatMap { it.fares }.sortedBy { it.low }
         val exactMode = exact.isNotEmpty() || Store.running || res.isNotEmpty()
-        val fares = if (exactMode) exact else Store.estimates
+        // apps the robot can't read (Uber) keep their estimate next to the exact prices
+        val fares = if (exactMode) (exact + Store.estimates.filter { e -> RIDE_APPS.any { it.pkg == e.pkg && !it.robot } }).sortedBy { it.low } else Store.estimates
         val r = Store.route
 
         status.text = when {
             Store.dest == null -> ""
             exactMode && Store.running -> "Checking ${Store.progress}… keep the phone unlocked"
             exactMode && exact.isEmpty() -> "Couldn't read exact prices"
-            exactMode -> "Exact prices"
+            exactMode -> "Exact prices from Rapido and Namma Yatri · Uber is an estimate, tap it to see Uber's price"
             Store.estimating -> ""
             Store.estimateError.isNotEmpty() -> Store.estimateError
             else -> ""
@@ -462,7 +458,7 @@ class MainActivity : Activity() {
         val views = mutableListOf<View>()
         if (fares.isNotEmpty()) {
             val best = fares.first()
-            views += hero(best, r, exactMode)
+            views += hero(best, r, best.exact)
             if (!exactMode) {
                 chips.removeAllViews()
                 listOf("All", "Bike", "Auto", "Cab").filter { c -> c == "All" || fares.any { kind(it.type) == c } }.forEach { c ->
@@ -478,7 +474,7 @@ class MainActivity : Activity() {
             }
             val shown = if (category == "All" || exactMode) fares else fares.filter { kind(it.type) == category }
             val cheapestOf = shown.groupBy { kind(it.type) }.mapValues { it.value.first() }
-            shown.forEach { f -> views += fareRow(f, f === best, f !== best && cheapestOf[kind(f.type)] === f, !exactMode) }
+            shown.forEach { f -> views += fareRow(f, f === best, f !== best && cheapestOf[kind(f.type)] === f, !f.exact) }
         }
         res.filter { it.status !in listOf("ok", "waiting", "checking…") }.forEach {
             views += text("${it.app}: ${it.status}", 12f, SUB).apply { setPadding(px(4), px(10), 0, 0) }

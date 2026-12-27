@@ -15,11 +15,13 @@ Tap any result to jump into that app, on the fare screen where the app supports 
 - **Share from Google Maps:** in Maps, open a place → Share → RideCompare, and the estimates show straight away. Dropped pins and `geo:` links work too.
 - **Home and Work:** save them once, then see the fares with one tap. Long-press one to change it.
 - **Estimates:** the road distance and time come from OpenStreetMap routing (OSRM, free, no key), with a traffic factor for Bengaluru (more at rush hour). Each ride type has a rate card: base fare, per km, per minute, minimum and fees. Autos use the Karnataka meter (₹36 for the first 2 km, then ₹18/km). Prices are shown as a range because surge and offers can't be known in advance. The rate cards are in [`Estimate.kt`](app/src/main/java/app/ridecompare/Estimate.kt), so they're easy to update.
-- **The robot** (for exact prices) is an Android accessibility service. When you tap Get exact prices it:
-  1. opens each app, straight on the fare screen where the app supports links (Uber), otherwise taps "Where to?", types the destination and picks the matching suggestion
-  2. waits for the fare list and reads ride names, prices (including ranges) and pickup times
-  3. moves on to the next app, then brings you back to the results
-- **Safety:** it only acts while a comparison is running, and it refuses to tap anything that books, requests, pays or cancels. Booking is always you.
+- **Exact prices** come from an Android accessibility service (the "robot") for **Rapido and Namma Yatri**. When you tap Get exact prices it:
+  1. starts each app fresh on its home screen and opens its search
+  2. if you chose a pickup, types it into the app's pickup box and picks the matching suggestion (answering Rapido's "booking for someone else?" with no, and confirming Namma Yatri's pickup point)
+  3. types the destination and picks the matching suggestion
+  4. reads every ride option and price from the fare list, scrolling through it, then moves on and finally brings you back
+- **Uber** hides its screens from automation apps, so Uber shows estimates. Tapping an Uber row opens Uber's own fare list for the same route (via Uber's official ride link), so its real price is one tap away.
+- **Safety:** the robot only acts while a comparison is running. It is locked to the ride app it's checking: if any other app comes to the front it stops, and it never reads or touches other apps. It refuses to tap anything that books, requests, pays, bargains or cancels. Booking is always you.
 - When a step fails, the screen layout is saved to the app's private files (`files/dumps/`), so the steps can be tuned for that app.
 
 ## Install
@@ -38,7 +40,6 @@ Needs a JDK 17+ and the Android SDK (platform 36).
 ## Limitations
 
 - Estimates are approximate: surge, tolls, airport fees and offers aren't included, and the apps change their rates now and then.
-- With a chosen pickup, exact prices only work for Uber (its link takes a pickup). Rapido and Namma Yatri always start from where the phone is. Estimates work from any pickup.
 - Ride apps redesign their screens now and then, which can break the steps for that app until they're updated.
 - Exact prices take about 15–30 seconds per app, and the phone has to stay unlocked while it runs.
 - For personal use only.

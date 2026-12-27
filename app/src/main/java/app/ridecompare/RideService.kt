@@ -9,6 +9,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,13 +21,15 @@ import android.widget.TextView
 import java.io.File
 
 /**
- * The robot. When you tap Compare it opens each ride app, enters the destination and reads the fares.
+ * The robot. When you tap Get exact prices it opens Rapido and Namma Yatri, enters the pickup and destination and reads the fares.
  * It does nothing otherwise, and it refuses to tap anything that books, requests or pays.
  */
 class RideService : AccessibilityService() {
     companion object { @Volatile var instance: RideService? = null }
 
     private val main = Handler(Looper.getMainLooper())
+    /** The only app the robot may touch right now. Taps, typing and swipes anywhere else are refused. */
+    @Volatile private var target: String? = null
     private var overlay: TextView? = null
 
     override fun onServiceConnected() { instance = this; Store.onChange?.let { main.post(it) } }
@@ -52,6 +55,7 @@ class RideService : AccessibilityService() {
                     changed()
                 }
             } finally {
+                target = null
                 Store.running = false; Store.progress = ""
                 main.post { hideOverlay() }
                 changed()
@@ -63,102 +67,211 @@ class RideService : AccessibilityService() {
 
     private fun runApp(app: RideApp, r: AppResult): String {
         val d = Store.dest ?: return "no destination"
-        val launch = packageManager.getLaunchIntentForPackage(app.pkg) ?: return "not installed"
-
-        // 1. open it, straight on the fare screen if the app supports links
-        val link = app.link?.invoke(d, Store.from)
-        var linked = false
-        if (link != null) linked = try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(app.pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
-        } catch (_: Exception) { false }
-        if (!linked) startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        if (!waitUntil(12000) { rootInActiveWindow?.packageName == app.pkg }) return "didn't open"
-        sleep(2000)
+        if (!open(app)) return "didn't open"
         if (Store.cancel) return "stopped"
-
-        if (linked) {
-            val f = waitFares(app, 15000)
-            if (f.isNotEmpty()) { r.fares += f; return "ok" }
-        }
-
-        // 2. otherwise type the destination like a person would
-        if (!toSearch(app)) { dump(app, "search"); return "couldn't find the destination box" }
-        if (!typeDestination(app, d)) { dump(app, "type"); return "couldn't pick the destination" }
-        val f = waitFares(app, 25000)
+        val steps = try { when (app.pkg) {
+            RAPIDO_PKG -> rapido(app, d, Store.from)
+            NY_PKG -> nammaYatri(app, d, Store.from)
+            else -> "not supported"
+        } } catch (e: LeftApp) { return "stopped: ${app.name} closed or another app came up" }
+        if (steps != "ok") return steps
+        val f = try { readFares(app) } catch (e: LeftApp) { return "stopped: ${app.name} closed or another app came up" }
         if (f.isEmpty()) { dump(app, "fares"); return "no fares found" }
-        r.fares += f
+        r.fares += f.map { it.copy(exact = true) }
         return "ok"
     }
 
-    // ------------------------------------------------------------------ steps
+    // ------------------------------------------------------------------ Rapido
+    // Home → "Where do you want to go?" → pickup box (pickup_text) and drop box (drop_text).
+    // The boxes aren't real text fields, so text goes in through the keyboard connection.
 
-    private val WHERE = Regex(
-        """where to|where are you going|where would you like|search (for )?(a )?(destination|drop|place)|enter (your )?(destination|drop)|drop location|search drop|where do you want""",
-        RegexOption.IGNORE_CASE
-    )
-    private val CONFIRM = Regex("""^(confirm( drop| destination| location| drop location)?|done|continue|proceed|select)$""", RegexOption.IGNORE_CASE)
-    // never tap these, whatever happens
-    private val BLOCK = Regex("""book|request|pay|order|schedule|confirm (ride|booking|auto|bike|cab|pickup)|start ride|call driver|sos|emergency|cancel""", RegexOption.IGNORE_CASE)
-    private val NOT_SUGGESTION = Regex("""current location|your location|set (location )?on map|locate on map|choose on map|select on map|add (home|work|place)|saved|recent|search|powered by|clear|^home$|^work$""", RegexOption.IGNORE_CASE)
+    private fun rapido(app: RideApp, d: Place, from: Place?): String {
+        val home = { find { label(it).contains("Where do you want to go", true) } }
+        val boxes = { byId("drop_text") }
+        if (!backUntil(app) { home() != null || boxes() != null }) { dump(app, "home"); return "couldn't find the search" }
+        home()?.let { tap(it); waitUntil(6000) { boxes() != null } }
+        if (boxes() == null) { dump(app, "search"); return "couldn't open the search" }
 
-    /** Get to a screen with a "where to" box, backing out of an old fare screen if needed. */
-    private fun toSearch(app: RideApp): Boolean {
-        repeat(4) {
-            if (find { WHERE.containsMatchIn(label(it)) } != null || find { it.isEditable && it.isVisibleToUser } != null) return true
-            closePopups()
-            if (find { WHERE.containsMatchIn(label(it)) } != null) return true
-            performGlobalAction(GLOBAL_ACTION_BACK); sleep(1200)
-            if (rootInActiveWindow?.packageName != app.pkg) {
-                packageManager.getLaunchIntentForPackage(app.pkg)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                waitUntil(8000) { rootInActiveWindow?.packageName == app.pkg }; sleep(1500)
-            }
+        if (from != null) {
+            val pick = byId("pickup_text") ?: return "no pickup box"
+            tap(pick); sleep(900)
+            if (!type(pick, from.name)) { dump(app, "pickup-type"); return "couldn't type the pickup" }
+            if (!pickSuggestion(from.name, below = pick)) { dump(app, "pickup"); return "couldn't pick the pickup" }
+            // "Booking for someone else?" → no, it's for me
+            if (waitUntil(3000) { byId("bfse_dismiss_btn") != null }) { byId("bfse_dismiss_btn")?.let { tap(it) }; sleep(1000) }
         }
-        return find { WHERE.containsMatchIn(label(it)) } != null
+
+        else {
+            // started fresh, Rapido needs a moment to find where you are
+            val located = { byId("pickup_text")?.let { label(it).startsWith("Pickup Location is", true) } == true }
+            if (!waitUntil(15000) { located() }) { dump(app, "location"); return "Rapido couldn't find your location: is GPS on?" }
+        }
+
+        val drop = boxes() ?: return "no drop box"
+        tap(drop); sleep(900)
+        if (!type(drop, d.name)) { dump(app, "drop-type"); return "couldn't type the destination" }
+        if (!pickSuggestion(d.name, below = drop)) { dump(app, "drop"); return "couldn't pick the destination" }
+        return "ok"
     }
 
-    private fun typeDestination(app: RideApp, d: Place): Boolean {
-        val entry = find { WHERE.containsMatchIn(label(it)) }
-        if (entry != null && !entry.isEditable) { tap(entry); sleep(1500) }
-        val edits = findAll { it.isEditable && it.isVisibleToUser }
-        val edit = edits.firstOrNull { WHERE.containsMatchIn(label(it)) || Regex("drop|destination|where", RegexOption.IGNORE_CASE).containsMatchIn(label(it)) }
-            ?: edits.firstOrNull { it.isFocused } ?: edits.lastOrNull() ?: return false
-        tap(edit); sleep(400)
-        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, d.name) }
-        if (!edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false
-        sleep(2800)
+    // ------------------------------------------------------------------ Namma Yatri
+    // Home → "Where are you going" → real text boxes ("Starting from?" and "Where are you going?") → maybe "Confirm Location".
 
-        val er = Rect(); edit.getBoundsInScreen(er)
-        val word = d.name.lowercase().split(" ", ",").firstOrNull { it.length >= 3 } ?: d.name.lowercase()
-        val texts = findAll { n ->
-            val t = n.text?.toString() ?: return@findAll false
-            val r = Rect(); n.getBoundsInScreen(r)
-            n.isVisibleToUser && !n.isEditable && r.top > er.bottom - 5 && t.isNotBlank() && !NOT_SUGGESTION.containsMatchIn(t)
-        }.sortedBy { val r = Rect(); it.getBoundsInScreen(r); r.top }
-        val pick = texts.firstOrNull { it.text.toString().lowercase().contains(word) } ?: texts.firstOrNull() ?: return false
-        if (!tap(pick)) return false
-        sleep(2000)
+    private fun nammaYatri(app: RideApp, d: Place, from: Place?): String {
+        val home = { byId("home_where_are_you_going") }
+        val destBox = { find { it.isEditable && label(it).contains("where are you going", true) } }
+        if (!backUntil(app) { home() != null || destBox() != null }) { dump(app, "home"); return "couldn't find the search" }
+        home()?.let { tap(it); waitUntil(6000) { destBox() != null } }
+        if (destBox() == null) { dump(app, "search"); return "couldn't open the search" }
+
+        if (from != null) {
+            find { label(it).startsWith("Currently selected source", true) }?.let { tap(it) }
+            val src = if (waitUntil(4000) { find { it.isEditable && label(it).contains("Starting from", true) } != null })
+                find { it.isEditable && label(it).contains("Starting from", true) } else null
+            if (src == null) { dump(app, "pickup-box"); return "no pickup box" }
+            if (!type(src, from.name)) { dump(app, "pickup-type"); return "couldn't type the pickup" }
+            if (!pickSuggestion(from.name, below = src)) { dump(app, "pickup"); return "couldn't pick the pickup" }
+            waitUntil(4000) { destBox() != null }
+        }
+
+        val box = destBox() ?: return "no destination box"
+        if (!type(box, d.name)) { dump(app, "drop-type"); return "couldn't type the destination" }
+        if (!pickSuggestion(d.name, below = box)) { dump(app, "drop"); return "couldn't pick the destination" }
+        // pickup far from where the phone is → "Confirm pick up location" (this only confirms the start point)
+        if (waitUntil(5000) { byId("confirm_footer_src") != null || find { label(it).contains("Choose a ride", true) } != null }) {
+            byId("confirm_footer_src")?.let { tap(it); sleep(1500) }
+        }
+        return "ok"
+    }
+
+    // ------------------------------------------------------------------ shared steps
+
+    // never tap these, whatever happens ("Confirm Location" for a pickup point is fine; anything that books is not)
+    private val BLOCK = Regex("""book|request|pay|order|schedule|confirm (ride|booking|auto|bike|cab)|confirm pickup(?! location)|choose uber|start ride|call driver|sos|emergency|cancel|bargain""", RegexOption.IGNORE_CASE)
+
+    private val NOT_SUGGESTION = Regex("""current location|your location|on map|add (home|work|place|stop)|favourite|saved|recent|powered by|clear|^home$|^work$|^\d+(\.\d+)? ?k?m$|^item \d+ of""", RegexOption.IGNORE_CASE)
+
+    /** Start the app fresh on its home screen (no leftover fare screens), and lock the robot to it. */
+    private fun open(app: RideApp): Boolean {
+        target = app.pkg
+        val launch = packageManager.getLaunchIntentForPackage(app.pkg) ?: return false
+        startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        if (!waitUntil(15000) { front() == app.pkg }) return false
+        sleep(2500)
         return true
     }
 
-    /** Wait for the fare list and read it. Taps "confirm drop"-type buttons if the app stops to ask. */
-    private fun waitFares(app: RideApp, ms: Long): List<Fare> {
-        val end = System.currentTimeMillis() + ms
-        var last = emptyList<Fare>(); var steady = 0; var confirms = 0
-        while (System.currentTimeMillis() < end && !Store.cancel) {
-            val f = extractFares(collectItems(rootInActiveWindow), app)
-            if (f.isNotEmpty() && f.map { it.type to it.low } == last.map { it.type to it.low }) { if (++steady >= 2) return f } else steady = 0
-            last = f
-            if (f.isEmpty() && confirms < 2) {
-                find { CONFIRM.matches(label(it).trim()) && it.isVisibleToUser }?.let { tap(it); confirms++; sleep(1500) }
-            }
-            sleep(900)
+    /** Thrown when the ride app isn't in front any more: the run for that app stops on the spot. */
+    private class LeftApp : Exception()
+    private fun ensureFront() { if (front() != target) { sleep(800); if (front() != target) throw LeftApp() } }
+
+    /** Wait for the app's start screen, closing popups and ads. Presses back only while the ride app is in front. */
+    private fun backUntil(app: RideApp, ready: () -> Boolean): Boolean {
+        if (waitUntil(8000) { ready() }) return true
+        repeat(3) {
+            ensureFront()
+            closePopups()
+            if (waitUntil(2500) { ready() }) return true
+            ensureFront()
+            performGlobalAction(GLOBAL_ACTION_BACK); sleep(1300)
+            if (front() != app.pkg) { if (!open(app)) throw LeftApp() }
+            if (waitUntil(3000) { ready() }) return true
         }
-        return last
+        return ready()
     }
 
-    private fun closePopups() {
-        find { Regex("""^(not now|skip|later|maybe later|no thanks|close|dismiss|got it|ok)$""", RegexOption.IGNORE_CASE).matches(label(it).trim()) }
-            ?.let { tap(it); sleep(800) }
+    /** Put text in a box: set it directly when it's a real text field, otherwise type through the keyboard connection. */
+    private fun type(box: AccessibilityNodeInfo, text: String): Boolean {
+        ensureFront()
+        box.refresh()
+        if (box.packageName?.toString() != target) return false
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        if (box.isEditable && box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { sleep(2500); return true }
+        targetRoot()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+            if (it.isEditable && it.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { sleep(2500); return true }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val ic = inputMethod?.currentInputConnection
+            if (ic != null && front() == target) {
+                ic.performContextMenuAction(android.R.id.selectAll)
+                ic.commitText(text, 1, null)
+                sleep(2500); return true
+            }
+        }
+        return false
+    }
+
+    /** Tap the suggestion that best matches what was typed: exact name, then starts with it, then shares its first word. */
+    private fun pickSuggestion(name: String, below: AccessibilityNodeInfo): Boolean {
+        val br = Rect(); below.refresh(); below.getBoundsInScreen(br)
+        val want = name.lowercase().trim()
+        val word = want.split(" ", ",").firstOrNull { it.length >= 3 } ?: want
+        fun score(t: String): Int { val s = t.lowercase().trim(); return when {
+            s == want -> 4; s.startsWith(want) -> 3; want.startsWith(s) && s.length >= 4 -> 2; s.contains(word) -> 1; else -> 0 } }
+        var best: AccessibilityNodeInfo? = null
+        waitUntil(6000) {
+            val texts = findAll { n ->
+                val t = n.text?.toString() ?: return@findAll false
+                val r = Rect(); n.getBoundsInScreen(r)
+                n.isVisibleToUser && !n.isEditable && r.top > br.bottom + 20 && t.isNotBlank() && t.length < 90 && !NOT_SUGGESTION.containsMatchIn(t)
+            }.sortedBy { val r = Rect(); it.getBoundsInScreen(r); r.top }
+            best = texts.maxByOrNull { score(it.text.toString()) }?.takeIf { score(it.text.toString()) > 0 } ?: texts.firstOrNull()
+            best != null
+        }
+        val pick = best ?: return false
+        if (!tap(pick)) return false
+        sleep(1800)
+        return true
+    }
+
+    /** Wait for the fare list, then scroll through it, reading every option. */
+    private fun readFares(app: RideApp): List<Fare> {
+        val all = linkedMapOf<String, Fare>()
+        fun add(list: List<Fare>) = list.forEach { f -> val k = f.type.lowercase(); if (all[k] == null || f.low < all[k]!!.low) all[k] = f }
+        var last = emptyList<Fare>(); var steady = 0
+        waitUntil(25000) {
+            closeFarePopups()
+            val f = extractFares(collectItems(targetRoot()), app)
+            if (f.isNotEmpty() && f.map { it.type to it.low } == last.map { it.type to it.low }) steady++ else steady = 0
+            last = f
+            steady >= 1
+        }
+        add(last)
+        if (all.isEmpty()) return emptyList()
+        val dm = resources.displayMetrics
+        // the list may start part-way down (cheapest options above): look up first, then down
+        ensureFront()
+        swipe(dm.widthPixels / 2f, dm.heightPixels * 0.55f, dm.widthPixels / 2f, dm.heightPixels * 0.85f)
+        sleep(900)
+        add(extractFares(collectItems(targetRoot()), app))
+        repeat(3) {
+            if (Store.cancel) return@repeat
+            ensureFront()
+            swipe(dm.widthPixels / 2f, dm.heightPixels * 0.78f, dm.widthPixels / 2f, dm.heightPixels * 0.45f)
+            sleep(900)
+            val before = all.size
+            add(extractFares(collectItems(targetRoot()), app))
+            if (all.size == before) return@repeat
+        }
+        return all.values.sortedBy { it.low }
+    }
+
+    private fun closeFarePopups() {
+        find { Regex("""^(not now|skip|later|maybe later|no thanks|close|dismiss|got it|okay|ok)$""", RegexOption.IGNORE_CASE).matches(label(it).trim()) }
+            ?.let { tap(it); sleep(700) }
+    }
+
+    private fun closePopups() = closeFarePopups()
+
+    private fun byId(id: String) = find { it.viewIdResourceName?.endsWith("/$id") == true || it.viewIdResourceName == id }
+    private fun front() = rootInActiveWindow?.packageName?.toString()
+    /** The screen of the ride app being checked, or nothing if another app is in front. */
+    private fun targetRoot() = rootInActiveWindow?.takeIf { it.packageName?.toString() == target }
+
+    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float) {
+        if (front() != target) return
+        val p = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, 350)).build(), null, null)
     }
 
     // ------------------------------------------------------------------ helpers
@@ -172,7 +285,9 @@ class RideService : AccessibilityService() {
             if (n == null || depth > 60 || out.size > 3000) return
             out += n; for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
-        walk(rootInActiveWindow, 0)
+        val root = rootInActiveWindow
+        if (root?.packageName?.toString() != target) return out
+        walk(root, 0)
         return out
     }
     private fun find(test: (AccessibilityNodeInfo) -> Boolean) = nodes().firstOrNull { it.isVisibleToUser && test(it) }
@@ -180,6 +295,7 @@ class RideService : AccessibilityService() {
 
     /** Tap a node (or the nearest tappable thing around it), unless it looks like booking or paying. */
     private fun tap(n: AccessibilityNodeInfo): Boolean {
+        if (n.packageName?.toString() != target || front() != target) return false
         var c: AccessibilityNodeInfo? = n
         while (c != null && !c.isClickable) c = c.parent
         val target = c ?: n
@@ -212,7 +328,7 @@ class RideService : AccessibilityService() {
                     .append(if (n.isVisibleToUser) "" else " hidden").append(' ').append(r.toShortString()).append('\n')
                 for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
             }
-            walk(rootInActiveWindow, 0)
+            walk(targetRoot() ?: return, 0)
             File(filesDir, "dumps").apply { mkdirs() }.resolve("${app.name.replace(" ", "")}-$step.txt").writeText(sb.toString())
         } catch (_: Exception) {}
     }
