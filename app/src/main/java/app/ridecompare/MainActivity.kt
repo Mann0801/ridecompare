@@ -45,6 +45,8 @@ class MainActivity : Activity() {
     private var searchSeq = 0
     private var estimateSeq = 0
     private var wantExact = false
+    private lateinit var scroll: ScrollView
+    private lateinit var chipScroll: HorizontalScrollView
     private val prefs by lazy { getSharedPreferences("rc", MODE_PRIVATE) }
 
     override fun onCreate(s: Bundle?) {
@@ -53,11 +55,11 @@ class MainActivity : Activity() {
         enabled += prefs.getStringSet("apps", RIDE_APPS.map { it.pkg }.toSet())!!
 
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(18), px(22), px(18), px(18)) }
-        val scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; addView(root) }
+        scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; addView(root) }
         setContentView(scroll)
 
         root.addView(text("RideCompare", 26f, TEXT, bold = true))
-        root.addView(text("Cheapest ride across Uber, Ola, Rapido and Namma Yatri", 13f, SUB).apply { setPadding(0, px(2), 0, px(16)) })
+        root.addView(text("Cheapest ride across Uber, Rapido and Namma Yatri", 13f, SUB).apply { setPadding(0, px(2), 0, px(16)) })
 
         robotCard = card().apply {
             addView(text("Turn on the robot", 16f, TEXT, bold = true))
@@ -82,7 +84,8 @@ class MainActivity : Activity() {
         root.addView(suggestions)
 
         chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, lp(top = 12))
+        chipScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
+        root.addView(chipScroll, lp(top = 12))
 
         compare = button("Get exact prices", filled = false) { wantExact = true; startCompare() }
         root.addView(compare, lp(top = 14))
@@ -174,6 +177,9 @@ class MainActivity : Activity() {
         estimate()
     }
 
+    /** Back to the top after the list changes, so the route line and cheapest fare are in view. */
+    private fun toTop() = scroll.post { input.clearFocus(); scroll.scrollTo(0, 0); chipScroll.scrollTo(0, 0) }
+
     // ------------------------------------------------------------------ instant estimates
 
     private fun estimate() {
@@ -190,7 +196,7 @@ class MainActivity : Activity() {
                 Store.estimating = false
                 if (r == null) Store.estimateError = "Couldn't get the route: no internet?"
                 else { Store.route = r; Store.estimates = Estimate.fares(r, enabled) }
-                render()
+                render(); toTop()
             }
         }.start()
     }
