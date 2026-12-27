@@ -39,7 +39,11 @@ class MainActivity : Activity() {
     private val LINE = Color.parseColor("#2C2D33")
     private val TEXT = Color.parseColor("#ECECEE")
     private val SUB = Color.parseColor("#8B8D94")
-    private val GREEN = Color.parseColor("#8FD18F")
+    private val ACCENT = Color.parseColor("#F5C542")   // used where no app colour applies
+
+    /** Mix an app colour into the card colour: `amount` 0 = card, 1 = the colour itself. */
+    private fun tint(c: Int, amount: Float) = ArgbEvaluator().evaluate(amount, CARD, c) as Int
+    private fun appColor(pkg: String) = RIDE_APPS.firstOrNull { it.pkg == pkg }?.color ?: ACCENT
     private val main = Handler(Looper.getMainLooper())
     private val dp get() = resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
@@ -80,7 +84,11 @@ class MainActivity : Activity() {
         scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; addView(root) }
         setContentView(scroll)
 
-        root.addView(text("Rides", 30f, TEXT, BOLD).apply { letterSpacing = -0.02f })
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(ImageView(context).apply { setImageResource(R.drawable.logo) }, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(10) })
+            addView(text("Rides", 30f, TEXT, BOLD).apply { letterSpacing = -0.02f })
+        })
         root.addView(text("Uber · Rapido · Namma Yatri", 13f, SUB).apply { setPadding(0, px(2), 0, px(18)) })
 
         // pickup → destination, like a ride app
@@ -88,7 +96,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL; background = round(CARD, 22); setPadding(px(16), px(14), px(14), px(14))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, px(7), px(14), px(7))
-                addView(View(context).apply { background = oval(GREEN) }, LinearLayout.LayoutParams(px(8), px(8)))
+                addView(View(context).apply { background = oval(BG).apply { setStroke(px(2), TEXT) } }, LinearLayout.LayoutParams(px(10), px(10)))
                 addView(View(context).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(px(2), px(32)).apply { topMargin = px(4); bottomMargin = px(4) })
                 addView(View(context).apply { background = round(TEXT, 2) }, LinearLayout.LayoutParams(px(8), px(8)))
             })
@@ -118,7 +126,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL; background = round(CARD, 22); setPadding(px(18), px(18), px(18), px(18))
             addView(text("Turn on the robot for exact prices", 16f, TEXT, BOLD))
             addView(text("It opens each app, types your destination and reads the real fare. It only runs when you ask and never books anything.", 13f, SUB).apply { setPadding(0, px(6), 0, px(14)); setLineSpacing(0f, 1.15f) })
-            addView(pill("Open settings", GREEN, BG) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(pill("Open settings", TEXT, BG) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         }
         root.addView(robotCard, lp(top = 14))
 
@@ -257,7 +265,7 @@ class MainActivity : Activity() {
             shortcuts.addView(TextView(this).apply {
                 text = when { picking -> "Pick ${name.lowercase()} below…"; saved != null -> name; else -> "+ $name" }
                 textSize = 14f; typeface = MEDIUM; setTextColor(if (saved != null || picking) TEXT else SUB)
-                background = ripple(CARD, 40).also { if (picking) ((it.getDrawable(0)) as GradientDrawable).setStroke(px(1), GREEN) }
+                background = ripple(CARD, 40).also { if (picking) ((it.getDrawable(0)) as GradientDrawable).setStroke(px(1), TEXT) }
                 setPadding(px(16), px(9), px(16), px(9))
                 press(this)
                 setOnClickListener {
@@ -411,10 +419,11 @@ class MainActivity : Activity() {
     /** The cheapest option, big. */
     private fun hero(f: Fare, r: Route?, exact: Boolean) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(px(20), px(18), px(20), px(18))
-        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#1F2A20"), CARD)).apply { cornerRadius = 24 * dp; setStroke(1, Color.parseColor("#2F4530")) }
+        val c = appColor(f.pkg)
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(tint(c, 0.28f), tint(c, 0.06f))).apply { cornerRadius = 24 * dp; setStroke(px(1), tint(c, 0.4f)) }
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(label("CHEAPEST").apply { setTextColor(GREEN) }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(label("CHEAPEST").apply { setTextColor(c) }, LinearLayout.LayoutParams(0, -2, 1f))
             if (r != null) addView(text("%.1f km · %d min".format(r.km, r.min), 12f, SUB, MEDIUM))
         })
         val price = text("", 40f, TEXT, BOLD).apply { letterSpacing = -0.02f; fontFeatureSettings = "tnum"; setPadding(0, px(6), 0, 0) }
@@ -424,7 +433,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, px(6), 0, 0)
             addView(badge(f.pkg, 22), LinearLayout.LayoutParams(px(22), px(22)).apply { marginEnd = px(10) })
             addView(text(if (f.type.startsWith(f.app)) f.type else "${f.app} · ${f.type}", 15f, TEXT, MEDIUM), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(text("Open  ›", 14f, GREEN, MEDIUM))
+            addView(text("Open  ›", 14f, c, MEDIUM))
         })
         setOnClickListener { openApp(f.pkg) }
         press(this)
@@ -445,22 +454,23 @@ class MainActivity : Activity() {
 
     private fun fareRow(f: Fare, best: Boolean, bestOfKind: Boolean, estimate: Boolean) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        background = ripple(CARD, 18); setPadding(px(14), px(14), px(16), px(14))
+        background = ripple(CARD, 18).also { if (best) (it.getDrawable(0) as GradientDrawable).setStroke(px(1), tint(appColor(f.pkg), 0.45f)) }
+        setPadding(px(14), px(14), px(16), px(14))
         addView(badge(f.pkg, 38), LinearLayout.LayoutParams(px(38), px(38)).apply { marginEnd = px(14) })
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 addView(text(f.type, 15f, TEXT, MEDIUM))
-                if (best || bestOfKind) addView(text(if (best) "Cheapest" else "Best ${kind(f.type).lowercase()}", 10f, GREEN, MEDIUM).apply {
-                    background = round(Color.parseColor("#1E2B1F"), 20); setPadding(px(7), px(2), px(7), px(2))
+                if (best || bestOfKind) addView(text(if (best) "Cheapest" else "Best ${kind(f.type).lowercase()}", 10f, appColor(f.pkg), MEDIUM).apply {
+                    background = round(tint(appColor(f.pkg), 0.16f), 20); setPadding(px(7), px(2), px(7), px(2))
                 }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(8) })
             })
             val k = kind(f.type).takeIf { !f.type.contains(it, true) && !(it == "Bike" && f.type.contains("Moto|Scooty".toRegex())) } ?: ""
             addView(text(listOf(f.app, k, f.eta).filter { it.isNotEmpty() }.joinToString(" · "), 12f, SUB).apply { setPadding(0, px(2), 0, 0) })
         }, LinearLayout.LayoutParams(0, -2, 1f))
         val price = if (f.high > f.low) "₹${f.low}–${f.high}" else "₹${f.low}"
-        addView(text(if (estimate) "≈ $price" else price, 16f, if (best) GREEN else TEXT, BOLD).apply { fontFeatureSettings = "tnum" })
+        addView(text(if (estimate) "≈ $price" else price, 16f, if (best) appColor(f.pkg) else TEXT, BOLD).apply { fontFeatureSettings = "tnum" })
         setOnClickListener { openApp(f.pkg) }
         press(this)
     }
