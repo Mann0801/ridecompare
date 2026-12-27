@@ -7,6 +7,8 @@ None of these apps share their prices with other apps, so RideCompare does what 
 ## How it works
 
 - **Where to?** Search for a destination (OpenStreetMap search via Photon, free, no key). Pickup is your current location.
+- **Share from Google Maps:** in Maps, open a place → Share → RideCompare, and it compares straight away. Dropped pins and `geo:` links work too.
+- **Home and Work:** save them once, then compare with one tap. Long-press one to change it.
 - **The robot** is an Android accessibility service. When you tap Compare it:
   1. opens each app, straight on the fare screen where the app supports links (Uber, Ola), otherwise taps "Where to?", types the destination and picks the matching suggestion
   2. waits for the fare list and reads ride names, prices (including ranges) and pickup times
