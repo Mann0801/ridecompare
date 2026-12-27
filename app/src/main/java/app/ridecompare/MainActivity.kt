@@ -88,6 +88,28 @@ class MainActivity : Activity() {
         Store.onChange = { render() }
         askLocation()
         showRecent()
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); handleIntent(i) }
+
+    /** A place shared from Google Maps (or a geo: link): find it and compare straight away. */
+    private fun handleIntent(i: Intent?) {
+        if (i == null || i.getBooleanExtra("rc_done", false)) return
+        val shared = when (i.action) {
+            Intent.ACTION_SEND -> listOfNotNull(i.getStringExtra(Intent.EXTRA_SUBJECT), i.getStringExtra(Intent.EXTRA_TEXT)).distinct().joinToString("\n")
+            Intent.ACTION_VIEW -> i.dataString?.takeIf { it.startsWith("geo:") }
+            else -> null
+        } ?: return
+        i.putExtra("rc_done", true)
+        status.text = "Finding the place…"
+        Thread {
+            val p = try { if (shared.startsWith("geo:")) Places.fromGeo(shared, Store.pickup) else Places.fromShare(shared, Store.pickup) } catch (_: Exception) { null }
+            main.post {
+                if (p == null) { status.text = ""; toast("Couldn't work out that place. Try searching for it.") }
+                else { choose(p); main.postDelayed({ startCompare() }, 400) }
+            }
+        }.start()
     }
 
     override fun onResume() { super.onResume(); refreshLocation(); render() }
