@@ -35,6 +35,8 @@ class MainActivity : Activity() {
     private lateinit var robotCard: LinearLayout
     private lateinit var input: EditText
     private lateinit var suggestions: LinearLayout
+    private lateinit var shortcuts: LinearLayout
+    private var pendingSave: String? = null   // "home" or "work" while you're picking one
     private lateinit var chips: LinearLayout
     private lateinit var compare: TextView
     private lateinit var status: TextView
@@ -72,6 +74,8 @@ class MainActivity : Activity() {
             })
         }
         root.addView(input, lp(top = 4))
+        shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(shortcuts, lp(top = 10))
         suggestions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(suggestions)
 
@@ -153,12 +157,51 @@ class MainActivity : Activity() {
     }
 
     private fun choose(p: Place) {
+        pendingSave?.let { key ->
+            savePlace(key, p); pendingSave = null
+            toast("Saved as ${key.replaceFirstChar { it.uppercase() }}")
+        }
         Store.dest = p
         searchSeq++
         input.setText(p.name); input.setSelection(p.name.length)
         suggestions.removeAllViews()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
         saveRecent(p); render()
+    }
+
+    // ------------------------------------------------------------------ Home and Work
+
+    private fun savePlace(key: String, p: Place) =
+        prefs.edit().putString("place_$key", JSONObject().put("n", p.name).put("d", p.detail).put("lat", p.lat).put("lon", p.lon).toString()).apply()
+
+    private fun loadPlace(key: String): Place? = prefs.getString("place_$key", null)?.let {
+        try { JSONObject(it).let { o -> Place(o.getString("n"), o.getString("d"), o.getDouble("lat"), o.getDouble("lon")) } } catch (_: Exception) { null }
+    }
+
+    private fun renderShortcuts() {
+        shortcuts.removeAllViews()
+        listOf("home" to "🏠 Home", "work" to "💼 Work").forEach { (key, label) ->
+            val saved = loadPlace(key)
+            val picking = pendingSave == key
+            shortcuts.addView(TextView(this).apply {
+                text = when { picking -> "Pick ${label.substringAfter(' ').lowercase()} below…"; saved != null -> label; else -> "＋ ${label.substringAfter(' ')}" }
+                textSize = 14f; setTextColor(if (saved != null || picking) TEXT else SUB)
+                background = round(CARD, 40).apply { if (picking) setStroke(px(1), GREEN) }
+                setPadding(px(14), px(9), px(14), px(9))
+                setOnClickListener {
+                    if (saved != null) { choose(saved); startCompare() }
+                    else {
+                        pendingSave = if (picking) null else key
+                        if (pendingSave != null) { input.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, 0) }
+                        render()
+                    }
+                }
+                setOnLongClickListener {
+                    if (saved == null) return@setOnLongClickListener false
+                    prefs.edit().remove("place_$key").apply(); toast("${label.substringAfter(' ')} removed: tap it to set it again"); render(); true
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
+        }
     }
 
     private fun loadRecent(): List<Place> = try {
@@ -206,6 +249,7 @@ class MainActivity : Activity() {
 
     private fun render() {
         robotCard.visibility = if (RideService.instance == null) View.VISIBLE else View.GONE
+        renderShortcuts()
 
         chips.removeAllViews()
         RIDE_APPS.forEach { a ->
