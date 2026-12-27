@@ -32,15 +32,17 @@ private fun meterAuto(pkg: String, type: String, fee: Double, spread: Double) =
     RateCard(pkg, type, 36.0, 2.0, 18.0, 0.0, 36.0, fee, spread)
 
 val RATE_CARDS = listOf(
-    meterAuto(NY, "Auto", fee = 10.0, spread = 1.05),
-    RateCard(NY, "Cab", 45.0, 0.0, 12.5, 1.0, 80.0, spread = 1.1),
+    // Calibrated against real quotes: Rapido, 27 Dec 2026, ~1.5 km: Bike ₹41, Scooty ₹45, Auto ₹56.
+    meterAuto(NY, "Auto", fee = 15.0, spread = 1.1),
+    RateCard(NY, "Cab", 45.0, 0.0, 12.5, 1.0, 90.0, spread = 1.15),
 
-    meterAuto(RAPIDO, "Auto", fee = 5.0, spread = 1.2),
-    RateCard(RAPIDO, "Bike", 15.0, 0.0, 6.0, 0.5, 25.0),
-    RateCard(RAPIDO, "Cab Economy", 40.0, 0.0, 12.0, 1.2, 80.0, spread = 1.25),
+    meterAuto(RAPIDO, "Auto", fee = 20.0, spread = 1.15),
+    RateCard(RAPIDO, "Bike", 28.0, 0.0, 7.0, 0.3, 40.0, spread = 1.12),
+    RateCard(RAPIDO, "Scooty", 31.0, 0.0, 7.5, 0.3, 44.0, spread = 1.12),
+    RateCard(RAPIDO, "Cab Economy", 40.0, 0.0, 12.0, 1.2, 90.0, spread = 1.25),
 
-    meterAuto(UBER, "Uber Auto", fee = 15.0, spread = 1.25),
-    RateCard(UBER, "Uber Moto", 20.0, 0.0, 6.5, 0.5, 30.0, spread = 1.25),
+    meterAuto(UBER, "Uber Auto", fee = 20.0, spread = 1.25),
+    RateCard(UBER, "Uber Moto", 28.0, 0.0, 7.0, 0.4, 40.0, spread = 1.25),
     RateCard(UBER, "Uber Go", 50.0, 0.0, 13.0, 1.5, 90.0, spread = 1.35),
     RateCard(UBER, "Uber Premier", 60.0, 0.0, 16.0, 2.0, 110.0, spread = 1.35),
 )
