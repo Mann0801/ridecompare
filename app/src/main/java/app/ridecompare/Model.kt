@@ -34,5 +34,10 @@ object Store {
     @Volatile var dest: Place? = null
     @Volatile var pickup: DoubleArray? = null
     val results = mutableListOf<AppResult>()
+    /** Instant estimates for the chosen destination (no apps opened). */
+    @Volatile var route: Route? = null
+    @Volatile var estimates: List<Fare> = emptyList()
+    @Volatile var estimating = false
+    @Volatile var estimateError = ""
     var onChange: (() -> Unit)? = null
 }
