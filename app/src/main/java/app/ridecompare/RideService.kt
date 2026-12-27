@@ -18,7 +18,6 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
-import java.io.File
 
 /**
  * The robot. When you tap Get exact prices it opens Rapido and Namma Yatri, enters the pickup and destination and reads the fares.
@@ -32,7 +31,7 @@ class RideService : AccessibilityService() {
     @Volatile private var target: String? = null
     private var overlay: TextView? = null
 
-    override fun onServiceConnected() { instance = this; Store.onChange?.let { main.post(it) } }
+    override fun onServiceConnected() { instance = this; History.init(this); Problems.init(this); Store.onChange?.let { main.post(it) } }
     override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() { Store.cancel = true }
@@ -52,6 +51,7 @@ class RideService : AccessibilityService() {
                     val r = Store.results[i]
                     r.status = "checking…"; changed()
                     r.status = try { runApp(app, r) } catch (e: Exception) { dump(app, "error"); "error: ${e.message}" }
+                    if (r.status != "ok" && !r.status.startsWith("stopped")) Problems.note(app.name, r.status)
                     changed()
                 }
             } finally {
@@ -67,17 +67,32 @@ class RideService : AccessibilityService() {
 
     private fun runApp(app: RideApp, r: AppResult): String {
         val d = Store.dest ?: return "no destination"
-        if (!open(app)) return "didn't open"
-        if (Store.cancel) return "stopped"
-        val steps = try { when (app.pkg) {
+        // A stray popup or a half-finished screen often trips the first go: start the app afresh and try once more.
+        var result = ""
+        for (attempt in 1..2) {
+            if (Store.cancel) return "stopped"
+            if (attempt == 2) { r.status = "trying again…"; changed() }
+            if (!open(app)) return "didn't open"
+            result = try { attempt(app, d) } catch (e: LeftApp) { return "stopped: ${app.name} closed or another app came up" }
+            if (result == "ok" || result.startsWith("Rapido couldn't find your location")) break
+        }
+        if (result != "ok") return result
+        r.fares += lastRead.map { it.copy(exact = true) }
+        Store.route?.let { History.record(app.pkg, lastRead, it) }
+        return "ok"
+    }
+
+    private var lastRead: List<Fare> = emptyList()
+
+    private fun attempt(app: RideApp, d: Place): String {
+        val steps = when (app.pkg) {
             RAPIDO_PKG -> rapido(app, d, Store.from)
             NY_PKG -> nammaYatri(app, d, Store.from)
             else -> "not supported"
-        } } catch (e: LeftApp) { return "stopped: ${app.name} closed or another app came up" }
+        }
         if (steps != "ok") return steps
-        val f = try { readFares(app) } catch (e: LeftApp) { return "stopped: ${app.name} closed or another app came up" }
-        if (f.isEmpty()) { dump(app, "fares"); return "no fares found" }
-        r.fares += f.map { it.copy(exact = true) }
+        lastRead = readFares(app)
+        if (lastRead.isEmpty()) { dump(app, "fares"); return "no fares found" }
         return "ok"
     }
 
@@ -329,7 +344,7 @@ class RideService : AccessibilityService() {
                 for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
             }
             walk(targetRoot() ?: return, 0)
-            File(filesDir, "dumps").apply { mkdirs() }.resolve("${app.name.replace(" ", "")}-$step.txt").writeText(sb.toString())
+            Problems.save(app.name, step, sb.toString())
         } catch (_: Exception) {}
     }
 

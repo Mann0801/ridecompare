@@ -76,6 +76,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
+        History.init(this); Problems.init(this)
         window.statusBarColor = BG; window.navigationBarColor = BG
         enabled += prefs.getStringSet("apps", RIDE_APPS.map { it.pkg }.toSet())!!.filter { p -> RIDE_APPS.any { it.pkg == p } }
         if (enabled.isEmpty()) enabled += RIDE_APPS.map { it.pkg }
@@ -346,7 +347,7 @@ class MainActivity : Activity() {
                 if (seq != estimateSeq) return@post
                 Store.estimating = false
                 if (r == null) Store.estimateError = "Couldn't get the route: no internet?"
-                else { Store.route = r; Store.estimates = Estimate.fares(r, enabled) }
+                else { Store.route = r; Store.estimates = Estimate.fares(r, enabled, learned = History.learned()) }
                 render(); toTop()
             }
         }.start()
@@ -501,17 +502,24 @@ class MainActivity : Activity() {
             val cheapestOf = shown.groupBy { kind(it.type) }.mapValues { it.value.first() }
             shown.forEach { f -> views += fareRow(f, f === best, f !== best && cheapestOf[kind(f.type)] === f, !f.exact) }
         }
-        res.filter { it.status !in listOf("ok", "waiting", "checking…") }.forEach {
-            views += text("${it.app}: ${it.status}", 12f, SUB).apply { setPadding(px(4), px(10), 0, 0) }
-        }
+        res.filter { it.status !in listOf("ok", "waiting", "checking…", "trying again…") }.forEach { views += problemRow(it) }
         if (!Store.running) {
             (compare.parent as? ViewGroup)?.removeView(compare)
             if (exactMode) {
-                views += pill("Back to estimates", CARD2, TEXT) { synchronized(Store.results) { Store.results.clear() }; render() }
+                views += pill("Back to estimates", CARD2, TEXT) {
+                    synchronized(Store.results) { Store.results.clear() }
+                    Store.route?.let { Store.estimates = Estimate.fares(it, enabled, learned = History.learned()) }
+                    render()
+                }
             } else {
                 views += compare
-                views += text("Estimates from each app's rate card. Surge, tolls and offers aren't included.", 12f, SUB).apply {
+                val learnedApps = fares.filter { it.learnedFrom > 0 }.map { it.app }.distinct()
+                views += text(
+                    if (learnedApps.isEmpty()) "Estimates from each app's rate card. Surge, tolls and offers aren't included. Each \"Get exact prices\" teaches them your real fares."
+                    else "${learnedApps.joinToString(" and ")} estimates learned from your ${History.checks()} real price checks; the rest use rate cards. Surge and offers aren't included.",
+                    12f, SUB).apply {
                     gravity = Gravity.CENTER; setPadding(px(12), px(10), px(12), 0); setLineSpacing(0f, 1.15f)
+                    if (learnedApps.isNotEmpty()) setOnLongClickListener { forgetHistory(); true }
                 }
             }
         }
@@ -572,12 +580,50 @@ class MainActivity : Activity() {
                 }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(8) })
             })
             val k = kind(f.type).takeIf { !f.type.contains(it, true) && !(it == "Bike" && f.type.contains("Moto|Scooty".toRegex())) } ?: ""
-            addView(text(listOf(f.app, k, f.eta).filter { it.isNotEmpty() }.joinToString(" · "), 12f, SUB).apply { setPadding(0, px(2), 0, 0) })
+            val learned = if (f.learnedFrom > 0) "from your trips" else ""
+            addView(text(listOf(f.app, k, f.eta, learned).filter { it.isNotEmpty() }.joinToString(" · "), 12f, SUB).apply { setPadding(0, px(2), 0, 0) })
         }, LinearLayout.LayoutParams(0, -2, 1f))
         val price = if (f.high > f.low) "₹${f.low}–${f.high}" else "₹${f.low}"
         addView(text(if (estimate) "≈ $price" else price, 16f, if (best) appColor(f.pkg) else TEXT, BOLD).apply { fontFeatureSettings = "tnum" })
         setOnClickListener { openApp(f.pkg) }
         press(this)
+    }
+
+    /** An app the robot couldn't read: what happened, and a report to send so its steps can be fixed. */
+    private fun problemRow(r: AppResult) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        background = round(CARD, 18); setPadding(px(14), px(12), px(10), px(12))
+        addView(badge(r.pkg, 30), LinearLayout.LayoutParams(px(30), px(30)).apply { marginEnd = px(12) })
+        addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text("${r.app} didn't work", 14f, TEXT, MEDIUM))
+            addView(text(r.status.replaceFirstChar { it.uppercase() }, 12f, SUB).apply { setPadding(0, px(2), 0, 0) })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val p = Problems.latest(r.app)
+        if (p != null && !r.status.startsWith("stopped")) addView(text("Send report", 13f, TEXT, MEDIUM).apply {
+            background = ripple(CARD2, 40); setPadding(px(12), px(7), px(12), px(7))
+            setOnClickListener { sendReport(p) }
+            press(this)
+        })
+    }
+
+    private fun sendReport(p: Problems.Problem) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "RideCompare: ${p.app} problem")
+            .putExtra(Intent.EXTRA_TEXT, Problems.report(this, p))
+        startActivity(Intent.createChooser(send, "Send the ${p.app} report"))
+    }
+
+    private fun forgetHistory() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Forget your fare history?")
+            .setMessage("Estimates go back to the rate cards. Your ${History.checks()} saved price checks are deleted.")
+            .setPositiveButton("Forget") { _, _ ->
+                History.clear()
+                Store.route?.let { Store.estimates = Estimate.fares(it, enabled) }
+                shownKey = ""; render(); toast("Fare history cleared")
+            }
+            .setNegativeButton("Keep", null).show()
     }
 
     /** Placeholder card that pulses while the route loads. */
@@ -620,7 +666,7 @@ class MainActivity : Activity() {
                 duration = 180; addUpdateListener { v -> val c = v.animatedValue as Int; dot.setColor(c); bg.setStroke(px(1), c) }; start()
             }
             setTextColor(if (nowOn) TEXT else SUB)
-            Store.route?.let { Store.estimates = Estimate.fares(it, enabled) }
+            Store.route?.let { Store.estimates = Estimate.fares(it, enabled, learned = History.learned()) }
             main.postDelayed({ render() }, 160)
         }
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(6) }
