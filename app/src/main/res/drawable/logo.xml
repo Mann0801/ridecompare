@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RideCompare mark: three fares as bars, the shortest (cheapest) on top. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#F5C542" android:pathData="M8,9 h18 a5,5 0 0 1 0,10 h-18 a5,5 0 0 1 0,-10z" />
+    <path android:fillColor="#ECECEE" android:pathData="M8,21 h26 a3,3 0 0 1 0,6 h-26 a3,3 0 0 1 0,-6z" />
+    <path android:fillColor="#7FB3F5" android:pathData="M8,31 h34 a3,3 0 0 1 0,6 h-34 a3,3 0 0 1 0,-6z" />
+    <path android:fillColor="#15161A" android:pathData="M23,14 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+</vector>
