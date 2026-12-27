@@ -33,9 +33,34 @@ fun collectItems(root: AccessibilityNodeInfo?): List<Item> {
 
 private fun nameLike(s: String) = s.length in 2..32 && s.any { it.isLetter() } && !NOT_NAME.containsMatchIn(s)
 
+// Rapido labels each option for screen readers: "Auto ride. Estimated fare ₹56in 6 mins.Not selected."
+private val LABELLED = Regex("""^(.{2,40}?) ride\. Estimated fare ₹\s?([\d,]+)(?:\s*[-–]\s*₹?\s?([\d,]+))?(?:\s*in\s*(\d{1,2})\s*min)?""", RegexOption.IGNORE_CASE)
+
+// Namma Yatri labels its cards: "Auto, ₹ 447, capacity 3" or "Book Any, ₹ 447 to ₹ 487, capacity 3 - 4"
+private val CARD = Regex("""^([A-Za-z][^,₹]{1,30}), ₹\s?([\d,]+)(?:\s*to\s*₹\s?([\d,]+))?, capacity""")
+
 /** Reads ride options and their prices from whatever fare screen is showing. */
 fun extractFares(items: List<Item>, app: RideApp): List<Fare> {
     val found = mutableMapOf<String, Fare>()
+    // 1. options that say what they are (exact, no guessing)
+    for (p in items) {
+        val m = LABELLED.find(p.text) ?: continue
+        val low = m.groupValues[2].replace(",", "").toIntOrNull() ?: continue
+        val high = m.groupValues[3].replace(",", "").toIntOrNull() ?: low
+        val eta = m.groupValues[4].takeIf { it.isNotEmpty() }?.let { "$it min" } ?: ""
+        found[m.groupValues[1].lowercase()] = Fare(app.name, app.pkg, m.groupValues[1].trim(), low, high, eta)
+    }
+    for (p in items) {
+        val m = CARD.find(p.text) ?: continue
+        val name = m.groupValues[1].trim()
+        if (name.equals("Book Any", true)) continue
+        val low = m.groupValues[2].replace(",", "").toIntOrNull() ?: continue
+        val high = m.groupValues[3].replace(",", "").toIntOrNull() ?: low
+        found[name.lowercase()] = Fare(app.name, app.pkg, name, low, high, "")
+    }
+    if (found.isNotEmpty()) return found.values.sortedBy { it.low }
+
+    // 2. otherwise pair each price with the ride name next to it
     for (p in items) {
         val lines = p.text.split("\n", ",", "·", "|").map { it.trim() }.filter { it.isNotEmpty() }
         for (line in lines) {
