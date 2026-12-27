@@ -43,6 +43,8 @@ class MainActivity : Activity() {
     private lateinit var results: LinearLayout
     private val enabled = mutableSetOf<String>()
     private var searchSeq = 0
+    private var estimateSeq = 0
+    private var wantExact = false
     private val prefs by lazy { getSharedPreferences("rc", MODE_PRIVATE) }
 
     override fun onCreate(s: Bundle?) {
@@ -59,7 +61,7 @@ class MainActivity : Activity() {
 
         robotCard = card().apply {
             addView(text("Turn on the robot", 16f, TEXT, bold = true))
-            addView(text("It opens each app, types your destination and reads the fares. It only runs when you tap Compare and never books anything.", 13f, SUB).apply { setPadding(0, px(4), 0, px(12)) })
+            addView(text("Exact prices need the robot: it opens each app, types your destination and reads the real fares. It only runs when you ask and never books anything.", 13f, SUB).apply { setPadding(0, px(4), 0, px(12)) })
             addView(button("Open settings", filled = true) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         }
         root.addView(robotCard)
@@ -82,7 +84,7 @@ class MainActivity : Activity() {
         chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, lp(top = 12))
 
-        compare = button("Compare", filled = true) { startCompare() }
+        compare = button("Get exact prices", filled = false) { wantExact = true; startCompare() }
         root.addView(compare, lp(top = 14))
         status = text("", 13f, SUB).apply { setPadding(px(4), px(10), px(4), 0) }
         root.addView(status)
@@ -111,7 +113,7 @@ class MainActivity : Activity() {
             val p = try { if (shared.startsWith("geo:")) Places.fromGeo(shared, Store.pickup) else Places.fromShare(shared, Store.pickup) } catch (_: Exception) { null }
             main.post {
                 if (p == null) { status.text = ""; toast("Couldn't work out that place. Try searching for it.") }
-                else { choose(p); main.postDelayed({ startCompare() }, 400) }
+                else choose(p)
             }
         }.start()
     }
@@ -122,7 +124,8 @@ class MainActivity : Activity() {
 
     private fun onTyped(q: String) {
         if (Store.dest != null && q == Store.dest!!.name) return
-        Store.dest = null
+        Store.dest = null; Store.route = null; Store.estimates = emptyList(); Store.estimateError = ""
+        synchronized(Store.results) { if (!Store.running) Store.results.clear() }
         val seq = ++searchSeq
         if (q.trim().length < 3) { showRecent(); render(); return }
         main.postDelayed({
@@ -166,7 +169,30 @@ class MainActivity : Activity() {
         input.setText(p.name); input.setSelection(p.name.length)
         suggestions.removeAllViews()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
-        saveRecent(p); render()
+        saveRecent(p)
+        synchronized(Store.results) { if (!Store.running) Store.results.clear() }
+        estimate()
+    }
+
+    // ------------------------------------------------------------------ instant estimates
+
+    private fun estimate() {
+        val dest = Store.dest ?: return
+        val from = Store.pickup
+        val seq = ++estimateSeq
+        Store.route = null; Store.estimates = emptyList(); Store.estimateError = ""
+        if (from == null) { Store.estimateError = "Waiting for your location…"; render(); return }
+        Store.estimating = true; render()
+        Thread {
+            val r = try { Estimate.route(from, dest) } catch (_: Exception) { null }
+            main.post {
+                if (seq != estimateSeq) return@post
+                Store.estimating = false
+                if (r == null) Store.estimateError = "Couldn't get the route: no internet?"
+                else { Store.route = r; Store.estimates = Estimate.fares(r, enabled) }
+                render()
+            }
+        }.start()
     }
 
     // ------------------------------------------------------------------ Home and Work
@@ -189,7 +215,7 @@ class MainActivity : Activity() {
                 background = round(CARD, 40).apply { if (picking) setStroke(px(1), GREEN) }
                 setPadding(px(14), px(9), px(14), px(9))
                 setOnClickListener {
-                    if (saved != null) { choose(saved); startCompare() }
+                    if (saved != null) choose(saved)
                     else {
                         pendingSave = if (picking) null else key
                         if (pendingSave != null) { input.requestFocus(); (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(input, 0) }
@@ -229,7 +255,12 @@ class MainActivity : Activity() {
         val providers = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { lm.isProviderEnabled(it) }
         providers.firstNotNullOfOrNull { lm.getLastKnownLocation(it) }?.let { Store.pickup = doubleArrayOf(it.latitude, it.longitude) }
         providers.firstOrNull()?.let { pr ->
-            lm.getCurrentLocation(pr, null, mainExecutor) { l -> if (l != null) Store.pickup = doubleArrayOf(l.latitude, l.longitude) }
+            lm.getCurrentLocation(pr, null, mainExecutor) { l ->
+                if (l == null) return@getCurrentLocation
+                val first = Store.pickup == null
+                Store.pickup = doubleArrayOf(l.latitude, l.longitude)
+                if (first && Store.dest != null && Store.route == null) estimate()
+            }
         }
     }
 
@@ -239,7 +270,7 @@ class MainActivity : Activity() {
 
     private fun startCompare() {
         val svc = RideService.instance
-        if (svc == null) { toast("Turn on the robot first"); return }
+        if (svc == null) { toast("Turn on the robot first (card at the top)"); render(); return }
         if (Store.dest == null) { toast("Pick a destination from the list"); return }
         val apps = RIDE_APPS.filter { it.pkg in enabled && installed(it.pkg) }
         if (apps.isEmpty()) { toast("None of the ride apps are installed"); return }
@@ -248,42 +279,67 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        robotCard.visibility = if (RideService.instance == null) View.VISIBLE else View.GONE
+        robotCard.visibility = if (wantExact && RideService.instance == null) View.VISIBLE else View.GONE
         renderShortcuts()
 
         chips.removeAllViews()
         RIDE_APPS.forEach { a ->
-            val ok = installed(a.pkg); val on = a.pkg in enabled && ok
+            val ok = installed(a.pkg); val on = a.pkg in enabled
             chips.addView(TextView(this).apply {
                 text = if (ok) a.name else "${a.name} · not installed"; textSize = 13f
+                alpha = if (ok || !on) 1f else 0.75f
                 setTextColor(if (on) BG else SUB)
                 background = round(if (on) a.color else CARD, 40)
                 setPadding(px(14), px(8), px(14), px(8))
                 setOnClickListener {
-                    if (!ok) return@setOnClickListener
                     if (!enabled.remove(a.pkg)) enabled += a.pkg
-                    prefs.edit().putStringSet("apps", enabled.toSet()).apply(); render()
+                    prefs.edit().putStringSet("apps", enabled.toSet()).apply()
+                    Store.route?.let { Store.estimates = Estimate.fares(it, enabled) }
+                    render()
                 }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(8) })
         }
 
-        compare.text = if (Store.running) "Comparing · ${Store.progress}" else "Compare"
-        compare.alpha = if (Store.running || Store.dest == null) 0.5f else 1f
+        compare.text = if (Store.running) "Checking · ${Store.progress}" else "Get exact prices"
+        compare.visibility = if (Store.dest == null) View.GONE else View.VISIBLE
+        compare.alpha = if (Store.running) 0.5f else 1f
 
         val res = synchronized(Store.results) { Store.results.toList() }
-        val fares = res.flatMap { it.fares }.sortedBy { it.low }
+        val exact = res.flatMap { it.fares }.sortedBy { it.low }
         results.removeAllViews()
-        if (fares.isNotEmpty()) {
-            val best = fares.first()
-            status.text = "Cheapest: ${best.app} ${best.type} at ₹${best.low}"
-            fares.forEach { results.addView(fareRow(it, it === best)) }
-        } else status.text = if (Store.running) "Opening the apps… keep the phone unlocked" else ""
+        if (exact.isNotEmpty() || Store.running || res.isNotEmpty()) {
+            if (exact.isNotEmpty()) {
+                val best = exact.first()
+                status.text = "Exact prices · cheapest ${best.app} ${best.type} at ₹${best.low}"
+                exact.forEach { results.addView(fareRow(it, it === best, estimate = false)) }
+            } else status.text = if (Store.running) "Opening the apps… keep the phone unlocked" else "No exact prices found"
+            if (!Store.running && Store.estimates.isNotEmpty())
+                results.addView(button("Show estimates again", filled = false) {
+                    synchronized(Store.results) { Store.results.clear() }; render()
+                }.apply { textSize = 13f }, lp(top = 12))
+        } else {
+            val r = Store.route
+            val est = Store.estimates
+            status.text = when {
+                Store.dest == null -> ""
+                Store.estimating -> "Working out the route…"
+                Store.estimateError.isNotEmpty() -> Store.estimateError
+                r != null && est.isEmpty() -> "Turn on at least one app above"
+                r != null -> "Estimated · %.1f km · about %d min%s".format(r.km, r.min, if (Estimate.peak(java.util.Calendar.getInstance())) " (rush hour)" else "")
+                else -> ""
+            }
+            if (est.isNotEmpty()) {
+                val best = est.first()
+                est.forEach { results.addView(fareRow(it, it === best, estimate = true)) }
+                results.addView(text("Estimates from rate cards. Surge, tolls and offers aren't included, so tap Get exact prices before booking.", 12f, SUB).apply { setPadding(px(4), px(12), px(4), 0) })
+            }
+        }
         res.filter { it.status != "ok" && it.status != "waiting" && it.status != "checking…" }.forEach {
             results.addView(text("${it.app}: ${it.status}", 12f, SUB).apply { setPadding(px(4), px(8), 0, 0) })
         }
     }
 
-    private fun fareRow(f: Fare, best: Boolean) = LinearLayout(this).apply {
+    private fun fareRow(f: Fare, best: Boolean, estimate: Boolean) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         background = round(CARD, 16).apply { if (best) setStroke(px(2), GREEN) }
         setPadding(px(14), px(12), px(14), px(12))
@@ -294,9 +350,22 @@ class MainActivity : Activity() {
             addView(text(f.type, 15f, TEXT, bold = true))
             addView(text(listOf(f.app, f.eta).filter { it.isNotEmpty() }.joinToString(" · "), 12f, SUB))
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        addView(text(if (f.high > f.low) "₹${f.low}–${f.high}" else "₹${f.low}", 18f, if (best) GREEN else TEXT, bold = true))
-        setOnClickListener { packageManager.getLaunchIntentForPackage(f.pkg)?.let { startActivity(it) } }
+        val price = if (f.high > f.low) "₹${f.low}–${f.high}" else "₹${f.low}"
+        addView(text(if (estimate) "≈ $price" else price, 18f, if (best) GREEN else TEXT, bold = true))
+        setOnClickListener { openApp(f.pkg) }
     }.also { it.layoutParams = lp(top = 8) }
+
+    /** Open the ride app on the fare screen when it supports a link, else just open it; Play Store if missing. */
+    private fun openApp(pkg: String) {
+        val app = RIDE_APPS.firstOrNull { it.pkg == pkg }
+        if (!installed(pkg)) {
+            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg"))); return
+        }
+        val link = Store.dest?.let { d -> app?.link?.invoke(d, Store.pickup) }
+        val i = link?.let { Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it)).setPackage(pkg) }
+        try { startActivity(i ?: packageManager.getLaunchIntentForPackage(pkg)!!) }
+        catch (_: Exception) { packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } }
+    }
 
     // ------------------------------------------------------------------ tiny view helpers
 
