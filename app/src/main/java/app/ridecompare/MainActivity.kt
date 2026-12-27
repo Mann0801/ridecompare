@@ -55,6 +55,9 @@ class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var robotCard: LinearLayout
     private lateinit var input: EditText
+    private lateinit var fromInput: EditText
+    private var editingFrom = false            // which box the suggestions are for
+    private var quiet = false                  // true while the app itself sets a box's text
     private lateinit var suggestions: LinearLayout
     private lateinit var shortcuts: LinearLayout
     private lateinit var chips: LinearLayout
@@ -102,16 +105,22 @@ class MainActivity : Activity() {
             })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(text("Current location", 14f, SUB).apply { setPadding(0, px(2), 0, px(12)) })
+                fromInput = EditText(context).apply {
+                    hint = "Pickup"; setHintTextColor(SUB); textSize = 15f; isSingleLine = true
+                    typeface = MEDIUM; background = null; setPadding(0, px(2), 0, px(12))
+                    setOnFocusChangeListener { _, has ->
+                        if (has) { editingFrom = true; if (Store.from == null) setQuiet(this, ""); showPickupOptions() }
+                        else showFrom()
+                    }
+                    addTextChangedListener(watcher { onTypedFrom(it) })
+                }
+                addView(fromInput)
                 addView(View(context).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(-1, 1))
                 input = EditText(context).apply {
                     hint = "Where to?"; setHintTextColor(SUB); setTextColor(TEXT); textSize = 17f; isSingleLine = true
                     typeface = MEDIUM; background = null; setPadding(0, px(12), 0, px(2))
-                    addTextChangedListener(object : TextWatcher {
-                        override fun afterTextChanged(e: Editable?) { onTyped(e?.toString() ?: "") }
-                        override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-                        override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-                    })
+                    setOnFocusChangeListener { _, has -> if (has) { editingFrom = false; if (text.isEmpty()) showRecent() } }
+                    addTextChangedListener(watcher { onTyped(it) })
                 }
                 addView(input)
             }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -139,6 +148,7 @@ class MainActivity : Activity() {
         compare = pill("Get exact prices", CARD2, TEXT) { wantExact = true; startCompare() }
 
         Store.onChange = { render() }
+        showFrom()
         askLocation()
         showRecent()
         handleIntent(intent)
@@ -158,10 +168,10 @@ class MainActivity : Activity() {
         i.putExtra("rc_done", true)
         status.text = "Finding the place…"
         Thread {
-            val p = try { if (shared.startsWith("geo:")) Places.fromGeo(shared, Store.pickup) else Places.fromShare(shared, Store.pickup) } catch (_: Exception) { null }
+            val p = try { if (shared.startsWith("geo:")) Places.fromGeo(shared, Store.origin()) else Places.fromShare(shared, Store.origin()) } catch (_: Exception) { null }
             main.post {
                 if (p == null) { status.text = ""; toast("Couldn't work out that place. Try searching for it.") }
-                else choose(p)
+                else { editingFrom = false; choose(p) }
             }
         }.start()
     }
@@ -169,7 +179,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ destination
 
     private fun onTyped(q: String) {
-        if (Store.dest != null && q == Store.dest!!.name) return
+        if (quiet || (Store.dest != null && q == Store.dest!!.name)) return
         Store.dest = null; Store.route = null; Store.estimates = emptyList(); Store.estimateError = ""
         synchronized(Store.results) { if (!Store.running) Store.results.clear() }
         val seq = ++searchSeq
@@ -177,17 +187,85 @@ class MainActivity : Activity() {
         main.postDelayed({
             if (seq != searchSeq) return@postDelayed
             Thread {
-                val list = try { Places.search(q.trim(), Store.pickup) } catch (_: Exception) { null }
-                main.post { if (seq == searchSeq) showSuggestions(list) }
+                val list = try { Places.search(q.trim(), Store.origin()) } catch (_: Exception) { null }
+                main.post { if (seq == searchSeq && !editingFrom) showSuggestions(list) }
             }.start()
         }, 350)
         render()
     }
 
-    private fun showSuggestions(list: List<Place>?) {
+    // ------------------------------------------------------------------ pickup
+
+    private fun onTypedFrom(q: String) {
+        if (quiet) return
+        val seq = ++searchSeq
+        if (q.trim().length < 3) { showPickupOptions(); return }
+        main.postDelayed({
+            if (seq != searchSeq) return@postDelayed
+            Thread {
+                val list = try { Places.search(q.trim(), Store.pickup) } catch (_: Exception) { null }
+                main.post { if (seq == searchSeq && editingFrom) showSuggestions(list, withCurrent = true) }
+            }.start()
+        }, 350)
+    }
+
+    /** Pickup box focused: "Current location" first, then recent places. */
+    private fun showPickupOptions() {
         suggestions.removeAllViews()
+        suggestions.addView(currentRow())
+        val recent = loadRecent()
+        if (recent.isNotEmpty()) {
+            suggestions.addView(label("RECENT").apply { setPadding(px(4), px(14), 0, px(4)) })
+            recent.forEach { suggestions.addView(placeRow(it, "↺")) }
+        }
+    }
+
+    private fun currentRow() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        setPadding(px(4), px(10), px(4), px(10)); background = ripple(Color.TRANSPARENT, 14)
+        addView(FrameLayout(context).apply {
+            background = oval(CARD)
+            addView(View(context).apply { background = oval(Color.TRANSPARENT).apply { setStroke(px(2), TEXT) } }, FrameLayout.LayoutParams(px(12), px(12), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(14) })
+        addView(text("Current location", 15f, TEXT, MEDIUM), LinearLayout.LayoutParams(0, -2, 1f))
+        if (Store.from == null) addView(text("✓", 15f, SUB))
+        setOnClickListener { setFrom(null) }
+    }
+
+    private fun setFrom(p: Place?) {
+        Store.from = p
+        suggestions.removeAllViews()
+        fromInput.clearFocus(); showFrom()
+        val ime = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        if (Store.dest == null) { input.requestFocus(); ime.showSoftInput(input, 0) }
+        else {
+            ime.hideSoftInputFromWindow(fromInput.windowToken, 0)
+            synchronized(Store.results) { if (!Store.running) Store.results.clear() }
+            estimate()
+        }
+    }
+
+    /** Show the chosen pickup, or "Current location" in grey. */
+    private fun showFrom() {
+        val p = Store.from
+        setQuiet(fromInput, p?.name ?: "Current location")
+        fromInput.setTextColor(if (p == null) SUB else TEXT)
+    }
+
+    private fun setQuiet(e: EditText, s: String) { quiet = true; e.setText(s); quiet = false; e.setTextColor(TEXT) }
+
+    private fun watcher(f: (String) -> Unit) = object : TextWatcher {
+        override fun afterTextChanged(e: Editable?) { f(e?.toString() ?: "") }
+        override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+        override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+    }
+
+    private fun showSuggestions(list: List<Place>?, withCurrent: Boolean = false) {
+        suggestions.removeAllViews()
+        if (withCurrent) suggestions.addView(currentRow())
         if (list == null) { suggestions.addView(text("Can't search right now: no internet?", 13f, SUB).apply { setPadding(px(4), px(12), 0, 0) }); return }
-        list.forEachIndexed { i, p -> suggestions.addView(placeRow(p, "•")); enter(suggestions.getChildAt(i), i, 18) }
+        list.forEach { p -> suggestions.addView(placeRow(p, "•")) }
+        for (i in 0 until suggestions.childCount) enter(suggestions.getChildAt(i), i, 18)
     }
 
     private fun showRecent() {
@@ -215,9 +293,10 @@ class MainActivity : Activity() {
             savePlace(key, p); pendingSave = null
             toast("Saved as ${key.replaceFirstChar { it.uppercase() }}")
         }
+        if (editingFrom && fromInput.hasFocus()) { saveRecent(p); setFrom(p); return }
         Store.dest = p
         searchSeq++
-        input.setText(p.name); input.setSelection(p.name.length); input.clearFocus()
+        setQuiet(input, p.name); input.setSelection(p.name.length); input.clearFocus()
         suggestions.removeAllViews()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
         saveRecent(p)
@@ -231,7 +310,7 @@ class MainActivity : Activity() {
 
     private fun estimate() {
         val dest = Store.dest ?: return
-        val from = Store.pickup
+        val from = Store.origin()
         val seq = ++estimateSeq
         Store.route = null; Store.estimates = emptyList(); Store.estimateError = ""
         if (from == null) { Store.estimateError = "Waiting for your location…"; render(); return }
@@ -326,7 +405,12 @@ class MainActivity : Activity() {
         val svc = RideService.instance
         if (svc == null) { render(); scroll.post { scroll.smoothScrollTo(0, robotCard.top - px(20)) }; return }
         if (Store.dest == null) { toast("Pick a destination first"); return }
-        val apps = RIDE_APPS.filter { it.pkg in enabled && installed(it.pkg) }
+        var apps = RIDE_APPS.filter { it.pkg in enabled && installed(it.pkg) }
+        if (Store.from != null) {
+            // The robot can't change the pickup inside the apps; only Uber takes one in its link.
+            apps = apps.filter { it.link != null }
+            toast("From a chosen pickup, exact prices only work for Uber")
+        }
         if (apps.isEmpty()) { toast("None of the selected apps are installed"); return }
         refreshLocation()
         svc.start(apps)
@@ -533,7 +617,7 @@ class MainActivity : Activity() {
     private fun openApp(pkg: String) {
         val app = RIDE_APPS.firstOrNull { it.pkg == pkg }
         if (!installed(pkg)) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))); return }
-        val link = Store.dest?.let { d -> app?.link?.invoke(d, Store.pickup) }
+        val link = Store.dest?.let { d -> app?.link?.invoke(d, Store.from) }
         val i = link?.let { Intent(Intent.ACTION_VIEW, Uri.parse(it)).setPackage(pkg) }
         try { startActivity(i ?: packageManager.getLaunchIntentForPackage(pkg)!!) }
         catch (_: Exception) { packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) } }

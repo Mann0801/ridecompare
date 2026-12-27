@@ -11,7 +11,7 @@ Tap any result to jump into that app, on the fare screen where the app supports 
 
 ## How it works
 
-- **Where to?** Search for a destination (OpenStreetMap search via Photon, free, no key). Pickup is your current location.
+- **From and to:** search for a destination (OpenStreetMap search via Photon, free, no key). Pickup is your current location by default; tap it to pick any other place, or **Current location** to go back.
 - **Share from Google Maps:** in Maps, open a place → Share → RideCompare, and the estimates show straight away. Dropped pins and `geo:` links work too.
 - **Home and Work:** save them once, then see the fares with one tap. Long-press one to change it.
 - **Estimates:** the road distance and time come from OpenStreetMap routing (OSRM, free, no key), with a traffic factor for Bengaluru (more at rush hour). Each ride type has a rate card: base fare, per km, per minute, minimum and fees. Autos use the Karnataka meter (₹36 for the first 2 km, then ₹18/km). Prices are shown as a range because surge and offers can't be known in advance. The rate cards are in [`Estimate.kt`](app/src/main/java/app/ridecompare/Estimate.kt), so they're easy to update.
@@ -38,6 +38,7 @@ Needs a JDK 17+ and the Android SDK (platform 36).
 ## Limitations
 
 - Estimates are approximate: surge, tolls, airport fees and offers aren't included, and the apps change their rates now and then.
+- With a chosen pickup, exact prices only work for Uber (its link takes a pickup). Rapido and Namma Yatri always start from where the phone is. Estimates work from any pickup.
 - Ride apps redesign their screens now and then, which can break the steps for that app until they're updated.
 - Exact prices take about 15–30 seconds per app, and the phone has to stay unlocked while it runs.
 - For personal use only.

@@ -66,7 +66,7 @@ class RideService : AccessibilityService() {
         val launch = packageManager.getLaunchIntentForPackage(app.pkg) ?: return "not installed"
 
         // 1. open it, straight on the fare screen if the app supports links
-        val link = app.link?.invoke(d, Store.pickup)
+        val link = app.link?.invoke(d, Store.from)
         var linked = false
         if (link != null) linked = try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(app.pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
