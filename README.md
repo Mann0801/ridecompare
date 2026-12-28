@@ -22,6 +22,7 @@ Tap any result to jump into that app, on the fare screen where the app supports 
   4. reads every ride option and price from the fare list, scrolling through it, then moves on and finally brings you back
 - **Learns your real fares:** every Get exact prices run saves the real fares with the route's distance and time (on the phone only). Once a ride type has been checked twice, its estimate is corrected by the median of *real fare ÷ rate card* over your last 15 checks, with a tighter range, and its rows say "from your trips". Long-press the note under the estimates to forget the history.
 - **Uber** hides its screens from automation apps, so Uber shows estimates. Tapping an Uber row opens Uber's own fare list for the same route (via Uber's official ride link), so its real price is one tap away.
+- **Off unless you ask:** banking and UPI apps (GPay, PhonePe…) refuse to open while any accessibility service is on. So the robot is only switched on for a check: Get exact prices takes you to its switch, comes back and checks, then the robot switches itself off again.
 - **Safety:** the robot only acts while a comparison is running. It is locked to the ride app it's checking: if any other app comes to the front it stops, and it never reads or touches other apps. It refuses to tap anything that books, requests, pays, bargains or cancels. Booking is always you.
 - **When it breaks:** if a step fails, the robot starts that app afresh and tries once more. If it still fails, the app shows what went wrong with a **Send report** button: the report has the step, the ride app's version and the layout of the ride app's screen at that moment (never another app's), so the steps can be fixed. The last 10 are kept in the app's private files.
 
@@ -42,7 +43,7 @@ OLA_MAPS_KEY=your-key
 
 Without a key, search uses OpenStreetMap and the phone's own geocoder.
 
-Estimates work right away. For exact prices, turn on the robot: **Settings → Accessibility → RideCompare robot**. On Android 13+ you first have to allow it: **Settings → Apps → RideCompare → ⋮ → Allow restricted settings**.
+Estimates work right away. For exact prices, tap **Get exact prices**: it opens the robot's switch for you, and the robot turns itself off after each check. On Android 13+ you first have to allow it: **Settings → Apps → RideCompare → ⋮ → Allow restricted settings**.
 
 Needs a JDK 17+ and the Android SDK (platform 36).
 

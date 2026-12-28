@@ -31,7 +31,21 @@ class RideService : AccessibilityService() {
     @Volatile private var target: String? = null
     private var overlay: TextView? = null
 
-    override fun onServiceConnected() { instance = this; History.init(this); Problems.init(this); Store.onChange?.let { main.post(it) } }
+    /**
+     * Banking apps (GPay, PhonePe…) refuse to work while any accessibility service is on, so the robot is only
+     * switched on for a run: the app asks for it right before "Get exact prices" and it switches itself off after.
+     */
+    override fun onServiceConnected() {
+        instance = this; History.init(this); Problems.init(this)
+        val prefs = getSharedPreferences("rc", MODE_PRIVATE)
+        val asked = prefs.getLong("exact_asked", 0L)
+        prefs.edit().remove("exact_asked").apply()
+        if (System.currentTimeMillis() - asked > 10 * 60_000L) { instance = null; disableSelf(); return }  // not asked for: stay off
+        Store.onChange?.let { main.post(it) }
+        // back to RideCompare, which starts the check
+        startActivity(Intent(this, MainActivity::class.java).putExtra("rc_exact", true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
     override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() { Store.cancel = true }
@@ -61,6 +75,8 @@ class RideService : AccessibilityService() {
                 changed()
                 startActivity(Intent(this, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                // switch off again so GPay and bank apps keep working
+                main.postDelayed({ instance = null; disableSelf() }, 600)
             }
         }.start()
     }

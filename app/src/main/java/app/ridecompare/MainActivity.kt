@@ -152,9 +152,9 @@ class MainActivity : Activity() {
 
         robotCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; background = round(CARD, 22); setPadding(px(18), px(18), px(18), px(18))
-            addView(text("Turn on the robot for exact prices", 16f, TEXT, BOLD))
-            addView(text("It opens each app, types your destination and reads the real fare. It only runs when you ask and never books anything.", 13f, SUB).apply { setPadding(0, px(6), 0, px(14)); setLineSpacing(0f, 1.15f) })
-            addView(pill("Open settings", TEXT, BG) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(text("Switch on RideCompare for this check", 16f, TEXT, BOLD))
+            addView(text("It opens each app, types your destination and reads the real fare, then switches itself off again so GPay and bank apps keep working. It never books anything.", 13f, SUB).apply { setPadding(0, px(6), 0, px(14)); setLineSpacing(0f, 1.15f) })
+            addView(pill("Switch on", TEXT, BG) { askForRobot() })
         }
         root.addView(robotCard, lp(top = 14))
 
@@ -173,8 +173,14 @@ class MainActivity : Activity() {
         handleIntent(intent)
     }
 
-    override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); handleIntent(i) }
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i); setIntent(i)
+        // the robot was just switched on for a check: run it
+        if (i.getBooleanExtra("rc_exact", false)) { wantExact = true; scroll.postDelayed({ if (RideService.instance != null && !Store.running) startCompare() }, 500); return }
+        handleIntent(i)
+    }
     override fun onResume() { super.onResume(); refreshLocation(); render() }
+
 
     /** A place shared from Google Maps (or a geo: link): find it and show the fares straight away. */
     private fun handleIntent(i: Intent?) {
@@ -476,10 +482,23 @@ class MainActivity : Activity() {
 
     private fun installed(pkg: String) = packageManager.getLaunchIntentForPackage(pkg) != null
 
+    /** Opens the switch for RideCompare's robot. It turns itself off after the check (bank apps block while it's on). */
+    private fun askForRobot() {
+        prefs.edit().putLong("exact_asked", System.currentTimeMillis()).apply()
+        val me = android.content.ComponentName(this, RideService::class.java)
+        val direct = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra(Intent.EXTRA_COMPONENT_NAME, me.flattenToString())
+        try { startActivity(direct) } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .putExtra(":settings:fragment_args_key", me.flattenToString())
+                .putExtra(":settings:show_fragment_args", android.os.Bundle().apply { putString(":settings:fragment_args_key", me.flattenToString()) }))
+        }
+        toast("Switch on RideCompare: it comes back here and checks")
+    }
+
     private fun startCompare() {
         val svc = RideService.instance
-        if (svc == null) { render(); scroll.post { scroll.smoothScrollTo(0, robotCard.top - px(20)) }; return }
         if (Store.dest == null) { toast("Pick a destination first"); return }
+        if (svc == null) { askForRobot(); render(); return }
         val apps = RIDE_APPS.filter { it.robot && it.pkg in enabled && installed(it.pkg) }
         if (apps.isEmpty()) { toast("Exact prices work for Rapido and Namma Yatri: turn one on"); return }
         refreshLocation()
