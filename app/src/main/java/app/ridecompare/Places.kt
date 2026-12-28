@@ -65,13 +65,16 @@ object Places {
     /** Both sources in parallel; null only if both failed. */
     fun search(q: String, near: DoubleArray?): List<Place>? {
         val c = near ?: BLR
+        var ola: List<Pair<Place, Double>>? = null
         var osm: List<Pair<Place, Double>>? = null; var google: List<Pair<Place, Double>>? = null
-        val done = CountDownLatch(2)
+        val done = CountDownLatch(3)
+        thread { try { ola = ola(q, near) } catch (_: Exception) {} finally { done.countDown() } }
         thread { try { osm = photon(q, near) } catch (_: Exception) {} finally { done.countDown() } }
         thread { try { google = geocoder(q, near) } catch (_: Exception) {} finally { done.countDown() } }
-        done.await(7, TimeUnit.SECONDS)
-        if (osm == null && google == null) return null
-        val scored = osm.orEmpty() + google.orEmpty()
+        // Ola answers in well under a second; don't keep everyone waiting on a slow backup
+        done.await(if (BuildConfig.OLA_MAPS_KEY.isNotEmpty()) 2500 else 7000, TimeUnit.MILLISECONDS)
+        if (ola == null && osm == null && google == null) return null
+        val scored = ola.orEmpty() + osm.orEmpty() + google.orEmpty()
         // the same place from both sources, or listed twice (a mall and its bus stop): keep the better one
         val out = mutableListOf<Place>()
         for ((p, _) in scored.sortedByDescending { it.second }) {
@@ -84,6 +87,33 @@ object Places {
         val close = km(doubleArrayOf(a.lat, a.lon), b.lat, b.lon)
         val an = a.name.lowercase(); val bn = b.name.lowercase()
         return close < 0.4 && (an == bn || an.startsWith(bn) || bn.startsWith(an))
+    }
+
+    /** Ola Maps autocomplete: built for India, finds shops, offices and apartments the others miss. */
+    private fun ola(q: String, near: DoubleArray?): List<Pair<Place, Double>>? {
+        val key = BuildConfig.OLA_MAPS_KEY
+        if (key.isEmpty()) return null
+        val c = near ?: BLR
+        val c0 = URL("https://api.olamaps.io/places/v1/autocomplete?input=" + URLEncoder.encode(q, "UTF-8") +
+            "&location=${c[0]},${c[1]}&radius=45000&api_key=$key").openConnection() as HttpURLConnection
+        c0.setRequestProperty("X-Request-Id", java.util.UUID.randomUUID().toString())
+        c0.connectTimeout = 4000; c0.readTimeout = 4000
+        val preds = JSONObject(c0.inputStream.bufferedReader().use { it.readText() }).optJSONArray("predictions") ?: return emptyList()
+        return (0 until preds.length()).mapNotNull { i ->
+            val p = preds.getJSONObject(i)
+            val loc = p.optJSONObject("geometry")?.optJSONObject("location") ?: return@mapNotNull null
+            val lat = loc.getDouble("lat"); val lon = loc.getDouble("lng")
+            val sf = p.optJSONObject("structured_formatting")
+            val name = sf?.optString("main_text")?.ifEmpty { null } ?: p.optString("description").substringBefore(",")
+            // "6/2, 100 Feet Rd, …, IndiraNagar, Bengaluru, Karnataka, 560038, India" → "IndiraNagar · 100 Feet Rd"
+            val parts = (sf?.optString("secondary_text") ?: "").split(",").map { it.trim() }
+                .filter { it.isNotEmpty() && !it.matches(Regex("[0-9/ -]+")) && it !in setOf("India", "Karnataka", "Bengaluru", "Bangalore") && !it.equals(name, true) }
+            val area = parts.lastOrNull().orEmpty(); val street = parts.firstOrNull { it != area && it.contains(Regex("(?i)road|rd|street|st\\b|main|cross|layout")) }.orEmpty()
+            val type = p.optJSONArray("types")?.optString(0).orEmpty()
+            val d = km(c, lat, lon)
+            // Ola already ranks by match and distance; keep its order, ahead of the backups
+            Place(name, listOf(area, street).filter { it.isNotEmpty() }.joinToString(" · "), lat, lon, if (near != null) d else null, kindOf(if (type == "locality" || type == "sublocality") "place" else "amenity", type)) to (10.0 - i * 0.5)
+        }
     }
 
     /** The phone's geocoder: Google's data on most Android phones, no key needed. */
