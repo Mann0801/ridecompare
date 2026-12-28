@@ -1,12 +1,25 @@
 package app.ridecompare
 
+import android.content.Context
+import android.location.Address
+import android.location.Geocoder
+import android.os.Build
 import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-/** Place search with OpenStreetMap data (Photon): free, no key. Results near you come first. */
+/**
+ * Place search from two free sources at once: OpenStreetMap (Photon) and the phone's own geocoder,
+ * which on phones with Google Play services uses Google's map data and finds many places OSM is missing.
+ * Results near you come first.
+ */
 object Places {
+    lateinit var app: Context
     private val BLR = doubleArrayOf(12.9716, 77.5946)
     private const val SPAN = 0.4                                  // ≈ 45 km each way: the whole city, nothing in Ranchi
 
@@ -49,8 +62,59 @@ object Places {
         }
     }
 
-    /** Places in and around the city, best match first; nearer wins between equal matches. */
-    fun search(q: String, near: DoubleArray?): List<Place> {
+    /** Both sources in parallel; null only if both failed. */
+    fun search(q: String, near: DoubleArray?): List<Place>? {
+        val c = near ?: BLR
+        var osm: List<Pair<Place, Double>>? = null; var google: List<Pair<Place, Double>>? = null
+        val done = CountDownLatch(2)
+        thread { try { osm = photon(q, near) } catch (_: Exception) {} finally { done.countDown() } }
+        thread { try { google = geocoder(q, near) } catch (_: Exception) {} finally { done.countDown() } }
+        done.await(7, TimeUnit.SECONDS)
+        if (osm == null && google == null) return null
+        val scored = osm.orEmpty() + google.orEmpty()
+        // the same place from both sources, or listed twice (a mall and its bus stop): keep the better one
+        val out = mutableListOf<Place>()
+        for ((p, _) in scored.sortedByDescending { it.second }) {
+            if (out.none { same(it, p) }) out += p
+        }
+        return out.take(8)
+    }
+
+    private fun same(a: Place, b: Place): Boolean {
+        val close = km(doubleArrayOf(a.lat, a.lon), b.lat, b.lon)
+        val an = a.name.lowercase(); val bn = b.name.lowercase()
+        return close < 0.4 && (an == bn || an.startsWith(bn) || bn.startsWith(an))
+    }
+
+    /** The phone's geocoder: Google's data on most Android phones, no key needed. */
+    private fun geocoder(q: String, near: DoubleArray?): List<Pair<Place, Double>> {
+        if (!Geocoder.isPresent()) return emptyList()
+        val c = near ?: BLR
+        val g = Geocoder(app, Locale("en", "IN"))
+        val found: List<Address> = if (Build.VERSION.SDK_INT >= 33) {
+            var got: List<Address> = emptyList(); val latch = CountDownLatch(1)
+            g.getFromLocationName(q, 8, c[0] - SPAN, c[1] - SPAN, c[0] + SPAN, c[1] + SPAN, object : Geocoder.GeocodeListener {
+                override fun onGeocode(a: MutableList<Address>) { got = a; latch.countDown() }
+                override fun onError(e: String?) { latch.countDown() }
+            })
+            latch.await(6, TimeUnit.SECONDS); got
+        } else @Suppress("DEPRECATION") (g.getFromLocationName(q, 8, c[0] - SPAN, c[1] - SPAN, c[0] + SPAN, c[1] + SPAN) ?: emptyList())
+        return found.mapNotNull { a ->
+            if (!a.hasLatitude()) return@mapNotNull null
+            val line = a.getAddressLine(0).orEmpty()
+            // featureName is the place's own name for a shop or building, or just a house number for an address
+            val name = a.featureName?.takeIf { it.isNotBlank() && !it.matches(Regex("[0-9/,-]+")) && !it.equals(a.locality, true) }
+                ?: line.substringBefore(",").ifBlank { return@mapNotNull null }
+            val area = listOf(a.subLocality, a.locality).firstOrNull { !it.isNullOrBlank() && !it.equals(name, true) }.orEmpty()
+            val street = a.thoroughfare?.takeIf { !it.equals(name, true) }.orEmpty()
+            val d = km(c, a.latitude, a.longitude)
+            val score = match(name, q) - d / 12 + 0.3   // Google's names are usually the ones people type
+            Place(name, listOf(area, street).filter { it.isNotEmpty() }.distinct().joinToString(" · "), a.latitude, a.longitude, if (near != null) d else null, "") to score
+        }
+    }
+
+    /** Places in and around the city from OpenStreetMap, scored: best match first, nearer wins between equal matches. */
+    private fun photon(q: String, near: DoubleArray?): List<Pair<Place, Double>> {
         val c = near ?: BLR
         val base = "https://photon.komoot.io/api/?lang=en&q=" + URLEncoder.encode(q, "UTF-8") + "&lat=${c[0]}&lon=${c[1]}"
         var feats = get("$base&limit=25&location_bias_scale=0.3&bbox=${c[1] - SPAN},${c[0] - SPAN},${c[1] + SPAN},${c[0] + SPAN}").getJSONArray("features")
@@ -74,12 +138,7 @@ object Places {
             if (key == "place" || value in setOf("mall", "university", "station", "hospital", "aerodrome")) score += 0.6
             scored += Place(name, detail, lat, lon, if (near != null) d else null, kindOf(key, value)) to score
         }
-        // the same place listed twice (a mall and its bus stop, two copies of a building): keep the better one
-        val out = mutableListOf<Place>()
-        for ((p, _) in scored.sortedByDescending { it.second }) {
-            if (out.none { it.name.equals(p.name, true) && km(doubleArrayOf(it.lat, it.lon), p.lat, p.lon) < 0.4 }) out += p
-        }
-        return out.take(8)
+        return scored
     }
 
     /** A name for a dropped pin, so apps that need typing (Rapido, Namma Yatri) have something to search for. */
@@ -136,8 +195,8 @@ object Places {
             return reverse(co[0], co[1])
         }
         if (name.isEmpty()) return null
-        return search(listOf(name, detail.substringBefore(",")).filter { it.isNotEmpty() }.joinToString(" "), near).firstOrNull()?.copy(name = name)
-            ?: search(name, near).firstOrNull()
+        return search(listOf(name, detail.substringBefore(",")).filter { it.isNotEmpty() }.joinToString(" "), near)?.firstOrNull()?.copy(name = name)
+            ?: search(name, near)?.firstOrNull()
     }
 
     /** geo:lat,lng?q=lat,lng(Label)  or  geo:0,0?q=Some+place */
@@ -148,7 +207,7 @@ object Places {
             val lat = it.groupValues[1].toDouble(); val lon = it.groupValues[2].toDouble()
             return if (label != null) Place(label, "", lat, lon) else reverse(lat, lon)
         }
-        if (q.isNotBlank()) return search(q, near).firstOrNull()
+        if (q.isNotBlank()) return search(q, near)?.firstOrNull()
         Regex("""^geo:(-?\d+\.\d+),(-?\d+\.\d+)""").find(uri)?.let {
             val lat = it.groupValues[1].toDouble(); val lon = it.groupValues[2].toDouble()
             if (lat != 0.0 || lon != 0.0) return reverse(lat, lon)

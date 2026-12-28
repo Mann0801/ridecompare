@@ -77,7 +77,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        History.init(this); Problems.init(this)
+        History.init(this); Problems.init(this); Places.app = applicationContext
         window.statusBarColor = BG; window.navigationBarColor = BG
         enabled += prefs.getStringSet("apps", RIDE_APPS.map { it.pkg }.toSet())!!.filter { p -> RIDE_APPS.any { it.pkg == p } }
         if (enabled.isEmpty()) enabled += RIDE_APPS.map { it.pkg }
@@ -133,7 +133,7 @@ class MainActivity : Activity() {
                     }
                     addTextChangedListener(watcher { onTypedFrom(it) })
                 }
-                addView(fromInput)
+                addView(withClear(fromInput))
                 addView(View(context).apply { setBackgroundColor(LINE) }, LinearLayout.LayoutParams(-1, 1))
                 input = EditText(context).apply {
                     hint = "Where to?"; setHintTextColor(SUB); setTextColor(TEXT); textSize = 17f; isSingleLine = true
@@ -141,7 +141,7 @@ class MainActivity : Activity() {
                     setOnFocusChangeListener { _, has -> if (has) { editingFrom = false; if (text.isEmpty()) showRecent() }; render() }
                     addTextChangedListener(watcher { onTyped(it) })
                 }
-                addView(input)
+                addView(withClear(input))
             }, LinearLayout.LayoutParams(0, -2, 1f))
         })
 
@@ -236,7 +236,7 @@ class MainActivity : Activity() {
         suggestions.addView(currentRow())
         val recent = loadRecent()
         if (recent.isNotEmpty()) {
-            suggestions.addView(label("RECENT").apply { setPadding(px(4), px(14), 0, px(4)) })
+            suggestions.addView(recentHeader { showPickupOptions() })
             recent.forEach { suggestions.addView(placeRow(it, "↺")) }
         }
     }
@@ -271,6 +271,37 @@ class MainActivity : Activity() {
         val p = Store.from
         setQuiet(fromInput, p?.name ?: "Current location")
         fromInput.setTextColor(if (p == null) SUB else TEXT)
+    }
+
+    /** "RECENT" with a Clear all button on the right. */
+    private fun recentHeader(after: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(px(4), px(8), 0, 0)
+        addView(label("RECENT"), LinearLayout.LayoutParams(0, -2, 1f))
+        addView(text("Clear all", 13f, SUB, MEDIUM).apply {
+            setPadding(px(12), px(8), px(4), px(8))
+            setOnClickListener { prefs.edit().remove("recent").apply(); after(); toast("Recent places cleared") }
+            press(this)
+        })
+    }
+
+    /** A box with an × that empties it. Pickup goes back to Current location; destination starts a new search. */
+    private fun withClear(e: EditText) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        addView(e, LinearLayout.LayoutParams(0, -2, 1f))
+        val x = text("✕", 12f, SUB, BOLD).apply {
+            gravity = Gravity.CENTER; background = oval(CARD2); visibility = View.GONE
+            contentDescription = if (e === fromInput) "Use current location" else "Clear destination"
+            setOnClickListener {
+                if (e === fromInput) { setFrom(null); return@setOnClickListener }
+                e.setText(""); e.requestFocus()
+                (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(e, 0)
+            }
+            press(this)
+        }
+        addView(x, LinearLayout.LayoutParams(px(26), px(26)).apply { marginStart = px(8) })
+        val sync = { x.visibility = if (e.text.isNotEmpty() && !(e === fromInput && Store.from == null && !e.hasFocus())) View.VISIBLE else View.GONE }
+        e.addTextChangedListener(watcher { sync() })
+        e.viewTreeObserver.addOnGlobalFocusChangeListener { _, _ -> sync() }
     }
 
     private fun setQuiet(e: EditText, s: String) { quiet = true; e.setText(s); quiet = false; e.setTextColor(TEXT) }
@@ -312,7 +343,7 @@ class MainActivity : Activity() {
         suggestions.removeAllViews()
         val recent = loadRecent()
         if (recent.isEmpty()) return
-        suggestions.addView(label("RECENT").apply { setPadding(px(4), px(14), 0, px(4)) })
+        suggestions.addView(recentHeader { showRecent() })
         recent.forEach { suggestions.addView(placeRow(it, "↺")) }
     }
 
