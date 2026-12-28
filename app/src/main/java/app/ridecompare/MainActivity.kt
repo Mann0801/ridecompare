@@ -53,7 +53,6 @@ class MainActivity : Activity() {
 
     private lateinit var scroll: ScrollView
     private lateinit var root: LinearLayout
-    private lateinit var robotCard: LinearLayout
     private lateinit var input: EditText
     private lateinit var fromInput: EditText
     private var editingFrom = false            // which box the suggestions are for
@@ -63,21 +62,18 @@ class MainActivity : Activity() {
     private lateinit var chips: LinearLayout
     private lateinit var status: TextView
     private lateinit var results: LinearLayout
-    private lateinit var compare: TextView
-    private lateinit var bottomBar: FrameLayout
 
     private var pendingSave: String? = null   // "home" or "work" while you're picking one
     private val enabled = mutableSetOf<String>()
     private var searchSeq = 0
     private var estimateSeq = 0
-    private var wantExact = false
     private var category = "All"
     private var shownKey = ""                 // what the results list currently shows, so it only animates on real changes
     private val prefs by lazy { getSharedPreferences("rc", MODE_PRIVATE) }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        History.init(this); Problems.init(this); Places.app = applicationContext
+        History.init(this); Places.app = applicationContext
         window.statusBarColor = BG; window.navigationBarColor = BG
         enabled += prefs.getStringSet("apps", RIDE_APPS.map { it.pkg }.toSet())!!.filter { p -> RIDE_APPS.any { it.pkg == p } }
         if (enabled.isEmpty()) enabled += RIDE_APPS.map { it.pkg }
@@ -87,21 +83,15 @@ class MainActivity : Activity() {
             layoutTransition = LayoutTransition().apply { enableTransitionType(LayoutTransition.CHANGING); setDuration(220) }
         }
         scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; clipToPadding = true; addView(root) }
-        bottomBar = FrameLayout(this).apply {
-            setBackgroundColor(BG); setPadding(px(20), px(10), px(20), px(14)); visibility = View.GONE
-            elevation = px(8).toFloat()
-        }
         val frame = FrameLayout(this).apply {
             setBackgroundColor(BG)
             addView(scroll, FrameLayout.LayoutParams(-1, -1))
-            addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
         setContentView(frame)
         frame.setOnApplyWindowInsetsListener { _, ins ->
             val top = ins.systemWindowInsetTop; val bottom = ins.systemWindowInsetBottom
             scroll.setPadding(0, top, 0, 0)
-            bottomBar.setPadding(px(20), px(10), px(20), px(14) + bottom)
-            root.setPadding(px(20), px(20), px(20), px(96) + bottom)
+            root.setPadding(px(20), px(20), px(20), px(28) + bottom)
             ins
         }
 
@@ -150,21 +140,12 @@ class MainActivity : Activity() {
         suggestions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(suggestions, lp(top = 4))
 
-        robotCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = round(CARD, 22); setPadding(px(18), px(18), px(18), px(18))
-            addView(text("Switch on RideCompare for this check", 16f, TEXT, BOLD))
-            addView(text("It opens each app, types your destination and reads the real fare, then switches itself off again so GPay and bank apps keep working. It never books anything.", 13f, SUB).apply { setPadding(0, px(6), 0, px(14)); setLineSpacing(0f, 1.15f) })
-            addView(pill("Switch on", TEXT, BG) { askForRobot() })
-        }
-        root.addView(robotCard, lp(top = 14))
-
         status = text("", 13f, SUB).apply { setPadding(px(2), px(18), px(2), 0) }
         root.addView(status)
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(results, lp(top = 4))
 
         chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        compare = pill("Get exact prices", TEXT, BG) { wantExact = true; startCompare() }.apply { textSize = 16f; setPadding(px(18), px(15), px(18), px(15)) }
 
         Store.onChange = { render() }
         showFrom()
@@ -173,12 +154,7 @@ class MainActivity : Activity() {
         handleIntent(intent)
     }
 
-    override fun onNewIntent(i: Intent) {
-        super.onNewIntent(i); setIntent(i)
-        // the robot was just switched on for a check: run it
-        if (i.getBooleanExtra("rc_exact", false)) { wantExact = true; scroll.postDelayed({ if (RideService.instance != null && !Store.running) startCompare() }, 500); return }
-        handleIntent(i)
-    }
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); handleIntent(i) }
     override fun onResume() { super.onResume(); refreshLocation(); render() }
 
 
@@ -206,7 +182,6 @@ class MainActivity : Activity() {
     private fun onTyped(q: String) {
         if (quiet || (Store.dest != null && q == Store.dest!!.name)) return
         Store.dest = null; Store.route = null; Store.estimates = emptyList(); Store.estimateError = ""
-        synchronized(Store.results) { if (!Store.running) Store.results.clear() }
         val seq = ++searchSeq
         if (q.trim().length < 2) { showRecent(); render(); return }
         showSuggestions(emptyList(), q = q.trim(), loading = true)
@@ -267,8 +242,7 @@ class MainActivity : Activity() {
         if (Store.dest == null) { input.requestFocus(); ime.showSoftInput(input, 0) }
         else {
             ime.hideSoftInputFromWindow(fromInput.windowToken, 0)
-            synchronized(Store.results) { if (!Store.running) Store.results.clear() }
-            estimate()
+                estimate()
         }
     }
 
@@ -381,7 +355,6 @@ class MainActivity : Activity() {
         suggestions.removeAllViews()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
         saveRecent(p)
-        synchronized(Store.results) { if (!Store.running) Store.results.clear() }
         estimate()
     }
 
@@ -478,32 +451,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------------------------ exact prices (robot)
-
     private fun installed(pkg: String) = packageManager.getLaunchIntentForPackage(pkg) != null
-
-    /** Opens the switch for RideCompare's robot. It turns itself off after the check (bank apps block while it's on). */
-    private fun askForRobot() {
-        prefs.edit().putLong("exact_asked", System.currentTimeMillis()).apply()
-        val me = android.content.ComponentName(this, RideService::class.java)
-        val direct = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS").putExtra(Intent.EXTRA_COMPONENT_NAME, me.flattenToString())
-        try { startActivity(direct) } catch (e: Exception) {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                .putExtra(":settings:fragment_args_key", me.flattenToString())
-                .putExtra(":settings:show_fragment_args", android.os.Bundle().apply { putString(":settings:fragment_args_key", me.flattenToString()) }))
-        }
-        toast("Switch on RideCompare: it comes back here and checks")
-    }
-
-    private fun startCompare() {
-        val svc = RideService.instance
-        if (Store.dest == null) { toast("Pick a destination first"); return }
-        if (svc == null) { askForRobot(); render(); return }
-        val apps = RIDE_APPS.filter { it.robot && it.pkg in enabled && installed(it.pkg) }
-        if (apps.isEmpty()) { toast("Exact prices work for Rapido and Namma Yatri: turn one on"); return }
-        refreshLocation()
-        svc.start(apps)
-    }
 
     // ------------------------------------------------------------------ results
 
@@ -514,43 +462,27 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        val showRobot = wantExact && RideService.instance == null
-        if (showRobot != (robotCard.visibility == View.VISIBLE)) robotCard.visibility = if (showRobot) View.VISIBLE else View.GONE
         renderShortcuts()
-
-        val res = synchronized(Store.results) { Store.results.toList() }
-        val exact = res.flatMap { it.fares }.sortedBy { it.low }
-        val exactMode = exact.isNotEmpty() || Store.running || res.isNotEmpty()
-        // apps the robot can't read (Uber) keep their estimate next to the exact prices
-        val fares = if (exactMode) (exact + Store.estimates.filter { e -> RIDE_APPS.any { it.pkg == e.pkg && !it.robot } }).sortedBy { it.low } else Store.estimates
+        val fares = Store.estimates
         val r = Store.route
 
         status.text = when {
             Store.dest == null -> ""
-            exactMode && Store.running -> "Checking ${Store.progress}… keep the phone unlocked"
-            exactMode && exact.isEmpty() -> "Couldn't read exact prices"
-            exactMode -> "Exact prices from Rapido and Namma Yatri · Uber is an estimate, tap it to see Uber's price"
             Store.estimating -> ""
             Store.estimateError.isNotEmpty() -> Store.estimateError
             else -> ""
         }
         status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
 
-        val wantBar = Store.dest != null && !exactMode && !Store.running && fares.isNotEmpty() && !input.hasFocus() && !fromInput.hasFocus()
-        if (wantBar && compare.parent == null) bottomBar.addView(compare, FrameLayout.LayoutParams(-1, -2))
-        if (wantBar != (bottomBar.visibility == View.VISIBLE)) {
-            if (wantBar) { bottomBar.visibility = View.VISIBLE; bottomBar.translationY = px(80).toFloat(); bottomBar.animate().translationY(0f).setDuration(260).setInterpolator(ease).start() }
-            else bottomBar.visibility = View.GONE
-        }
-        val key = listOf(Store.dest?.name, r?.km, exactMode, Store.estimating, fares.size, fares.firstOrNull()?.low, category, enabled.sorted(), res.map { it.status }).joinToString("|")
+        val key = listOf(Store.dest?.name, r?.km, Store.estimating, fares.size, fares.firstOrNull()?.low, category, enabled.sorted()).joinToString("|")
         if (key == shownKey) return
-        val animate = shownKey.substringBefore('|') != key.substringBefore('|') || !exactMode
+        val animate = true
         shownKey = key
         results.removeAllViews()
 
         if (Store.dest == null) return
-        if (Store.estimating && !exactMode) { repeat(4) { results.addView(skeleton(it == 0)) }; return }
-        if (fares.isEmpty() && !exactMode) {
+        if (Store.estimating) { repeat(4) { results.addView(skeleton(it == 0)) }; return }
+        if (fares.isEmpty()) {
             if (r != null) results.addView(text("Turn on at least one app", 14f, SUB).apply { setPadding(px(4), px(16), 0, 0) })
             return
         }
@@ -559,7 +491,7 @@ class MainActivity : Activity() {
         if (fares.isNotEmpty()) {
             val best = fares.first()
             views += hero(best, r, best.exact)
-            if (!exactMode) {
+            run {
                 chips.removeAllViews()
                 listOf("All", "Bike", "Auto", "Cab").filter { c -> c == "All" || fares.any { kind(it.type) == c } }.forEach { c ->
                     chips.addView(tab(c, c == category) { category = c; render() })
@@ -575,23 +507,16 @@ class MainActivity : Activity() {
                     })
                 }
             }
-            val shown = if (category == "All" || exactMode) fares else fares.filter { kind(it.type) == category }
+            val shown = if (category == "All") fares else fares.filter { kind(it.type) == category }
             val cheapestOf = shown.groupBy { kind(it.type) }.mapValues { it.value.first() }
-            if (!exactMode) views += label("ESTIMATED FARES").apply { setPadding(px(4), px(8), 0, 0) }
+            views += label("ESTIMATED FARES").apply { setPadding(px(4), px(8), 0, 0) }
             shown.forEach { f -> views += fareRow(f, f === best, f !== best && cheapestOf[kind(f.type)] === f, !f.exact, f.low - best.low) }
         }
-        res.filter { it.status !in listOf("ok", "waiting", "checking…", "trying again…") }.forEach { views += problemRow(it) }
-        if (!Store.running) {
-            if (exactMode) {
-                views += pill("Back to estimates", CARD2, TEXT) {
-                    synchronized(Store.results) { Store.results.clear() }
-                    Store.route?.let { Store.estimates = Estimate.fares(it, enabled, learned = History.learned()) }
-                    render()
-                }
-            } else {
+        run {
+            run {
                 val learnedApps = fares.filter { it.learnedFrom > 0 }.map { it.app }.distinct()
                 views += text(
-                    if (learnedApps.isEmpty()) "Estimates from each app's rate card. Surge, tolls and offers aren't included. Each \"Get exact prices\" teaches them your real fares."
+                    if (learnedApps.isEmpty()) "Estimates from each app's rate card. Surge, tolls and offers aren't included. Tap a fare to see the real price in that app."
                     else "${learnedApps.joinToString(" and ")} estimates learned from your ${History.checks()} real price checks; the rest use rate cards. Surge and offers aren't included.",
                     12f, SUB).apply {
                     gravity = Gravity.CENTER; setPadding(px(12), px(10), px(12), 0); setLineSpacing(0f, 1.15f)
@@ -667,31 +592,6 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(10) })
         setOnClickListener { openApp(f.pkg) }
         press(this)
-    }
-
-    /** An app the robot couldn't read: what happened, and a report to send so its steps can be fixed. */
-    private fun problemRow(r: AppResult) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        background = round(CARD, 18); setPadding(px(14), px(12), px(10), px(12))
-        addView(badge(r.pkg, 30), LinearLayout.LayoutParams(px(30), px(30)).apply { marginEnd = px(12) })
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(text("${r.app} didn't work", 14f, TEXT, MEDIUM))
-            addView(text(r.status.replaceFirstChar { it.uppercase() }, 12f, SUB).apply { setPadding(0, px(2), 0, 0) })
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        val p = Problems.latest(r.app)
-        if (p != null && !r.status.startsWith("stopped")) addView(text("Send report", 13f, TEXT, MEDIUM).apply {
-            background = ripple(CARD2, 40); setPadding(px(12), px(7), px(12), px(7))
-            setOnClickListener { sendReport(p) }
-            press(this)
-        })
-    }
-
-    private fun sendReport(p: Problems.Problem) {
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "RideCompare: ${p.app} problem")
-            .putExtra(Intent.EXTRA_TEXT, Problems.report(this, p))
-        startActivity(Intent.createChooser(send, "Send the ${p.app} report"))
     }
 
     private fun forgetHistory() {
