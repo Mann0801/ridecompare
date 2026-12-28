@@ -34,6 +34,14 @@ Not on the Play Store (Google doesn't allow apps that automate other apps). Buil
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
+For much better place search, get a free [Ola Maps](https://maps.olakrutrim.com) API key and add it to `local.properties` (which isn't committed):
+
+```
+OLA_MAPS_KEY=your-key
+```
+
+Without a key, search uses OpenStreetMap and the phone's own geocoder.
+
 Estimates work right away. For exact prices, turn on the robot: **Settings → Accessibility → RideCompare robot**. On Android 13+ you first have to allow it: **Settings → Apps → RideCompare → ⋮ → Allow restricted settings**.
 
 Needs a JDK 17+ and the Android SDK (platform 36).
